@@ -1,0 +1,169 @@
+// Design tokens. One dark theme for a garage-friendly, high-contrast look.
+export global Theme {
+    out property <color> bg: #0d0f14;
+    out property <color> surface: #151820;
+    out property <color> surface-2: #1b1f29;
+    out property <color> surface-3: #232836;
+    out property <color> border: #2a3040;
+    out property <color> text: #e8ebf2;
+    out property <color> muted: #8a93a8;
+    out property <color> faint: #5c647a;
+    out property <color> accent: #60cdff;   // matches the Fluent dark accent of the std widgets
+    out property <color> accent-soft: #60cdff1f;
+    out property <color> good: #2fd39a;
+    out property <color> good-soft: #2fd39a22;
+    out property <color> warn: #f5b041;
+    out property <color> warn-soft: #f5b04122;
+    out property <color> bad: #f2557a;
+    out property <color> bad-soft: #f2557a22;
+    out property <color> tx: #7aa7ff;
+    out property <color> rx: #3fe0a5;
+    out property <length> radius: 12px;
+    out property <length> radius-sm: 8px;
+    out property <length> gap: 16px;
+    out property <string> mono: "monospace";
+}
+
+export component Card inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    background: Theme.surface;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+        if root.title != "": VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+            }
+            if root.subtitle != "": Text {
+                text: root.subtitle;
+                color: Theme.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+        @children
+    }
+}
+
+export component Pill inherits Rectangle {
+    in property <string> text;
+    in property <color> tone: Theme.muted;
+    in property <bool> pulse;
+    height: 26px;
+    border-radius: 13px;
+    background: root.tone.with-alpha(0.14);
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 7px;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: root.tone;
+                opacity: root.pulse ? (mod(animation-tick() / 1ms, 1200) < 600 ? 1.0 : 0.35) : 1.0;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.tone;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component PageHeader inherits VerticalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    spacing: 4px;
+    horizontal-stretch: 1;
+    Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: 24px;
+        font-weight: 700;
+    }
+    Text {
+        text: root.subtitle;
+        color: Theme.muted;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+}
+
+// A large selectable tile, used to pick the backend.
+export component ChoiceTile inherits Rectangle {
+    in property <string> glyph;
+    in property <string> title;
+    in property <string> text;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    min-height: 112px;
+    border-radius: Theme.radius;
+    background: root.selected ? Theme.accent-soft : (ta.has-hover && root.enabled ? Theme.surface-3 : Theme.surface-2);
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.accent : Theme.border;
+    opacity: root.enabled ? 1.0 : 0.5;
+    animate background, border-color { duration: 140ms; }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    VerticalLayout {
+        padding: 14px;
+        spacing: 6px;
+        Text {
+            text: root.glyph;
+            font-size: 22px;
+            color: root.selected ? Theme.accent : Theme.muted;
+        }
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 600;
+        }
+        Text {
+            text: root.text;
+            color: Theme.muted;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component Stat inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: 2px;
+    Text {
+        text: root.label;
+        color: Theme.faint;
+        font-size: 11px;
+        font-weight: 600;
+    }
+    Text {
+        text: root.value;
+        color: Theme.text;
+        font-size: 18px;
+        font-weight: 600;
+    }
+}

@@ -1,0 +1,3 @@
+[submodule "vendor/libOBD2"]
+	path = vendor/libOBD2
+	url = git@github.com:AndreiSaldorfean/libOBD2.git

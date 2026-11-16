@@ -1,0 +1,17 @@
+[package]
+name = "easy-diagnostics"
+description = "Modern OBD2 / BMW DS2 diagnostics UI on top of libOBD2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "easy-diagnostics"
+path = "src/main.rs"
+
+[dependencies]
+diag-core.workspace = true
+slint.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true

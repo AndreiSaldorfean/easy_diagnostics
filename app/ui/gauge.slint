@@ -1,0 +1,132 @@
+import { Theme } from "theme.slint";
+
+// 270° arc gauge. The needle value animates between updates.
+export component Gauge inherits Rectangle {
+    in property <float> value;
+    in property <float> minimum: -40;
+    in property <float> maximum: 130;
+    in property <string> unit: "°C";
+    in property <string> label;
+    in property <bool> active;
+    in property <float> warn-at: 105;
+
+    property <float> shown: root.value;
+    animate shown { duration: 450ms; easing: ease-out; }
+
+    property <float> frac: max(0, min(1, (root.shown - root.minimum) / (root.maximum - root.minimum)));
+    property <angle> a0: 135deg;
+    property <angle> a1: 135deg + 270deg * root.frac;
+    property <color> tone: !root.active ? Theme.faint : (root.shown >= root.warn-at ? Theme.bad : (root.shown >= 80 ? Theme.good : Theme.accent));
+
+    // Background track
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: Theme.surface-3;
+        stroke-width: 12px;
+        commands: "M " + (50 + 40 * Math.cos(135deg)) + " " + (50 + 40 * Math.sin(135deg))
+            + " A 40 40 0 1 1 " + (50 + 40 * Math.cos(45deg)) + " " + (50 + 40 * Math.sin(45deg));
+    }
+
+    // Value arc
+    if root.frac > 0.003: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: root.tone;
+        stroke-width: 12px;
+        commands: "M " + (50 + 40 * Math.cos(root.a0)) + " " + (50 + 40 * Math.sin(root.a0))
+            + " A 40 40 0 " + (root.frac > 0.6667 ? "1" : "0") + " 1 "
+            + (50 + 40 * Math.cos(root.a1)) + " " + (50 + 40 * Math.sin(root.a1));
+    }
+
+    // Tip
+    if root.active: Rectangle {
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: Theme.text;
+        border-width: 3px;
+        border-color: root.tone;
+        x: root.width / 2 + root.width * 0.4 * Math.cos(root.a1) - self.width / 2;
+        y: root.height / 2 + root.height * 0.4 * Math.sin(root.a1) - self.height / 2;
+    }
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 0px;
+        Text {
+            horizontal-alignment: center;
+            text: root.active ? round(root.shown) : "--";
+            color: Theme.text;
+            font-size: root.height * 0.2;
+            font-weight: 700;
+        }
+        Text {
+            horizontal-alignment: center;
+            text: root.unit;
+            color: Theme.muted;
+            font-size: root.height * 0.065;
+        }
+    }
+
+    Text {
+        y: root.height * 0.84;
+        width: 100%;
+        horizontal-alignment: center;
+        text: root.label;
+        color: Theme.muted;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    Text {
+        x: root.width * 0.17;
+        y: root.height * 0.84;
+        text: root.minimum;
+        color: Theme.faint;
+        font-size: 11px;
+    }
+    Text {
+        x: root.width * 0.76;
+        y: root.height * 0.84;
+        text: root.maximum;
+        color: Theme.faint;
+        font-size: 11px;
+    }
+}
+
+// History line chart; the path is built in Rust in a 0..100 x 0..40 viewbox.
+export component Sparkline inherits Rectangle {
+    in property <string> line-path;
+    in property <string> area-path;
+    in property <color> tone: Theme.accent;
+    border-radius: Theme.radius-sm;
+    background: Theme.surface-2;
+    clip: true;
+
+    for i in 4: Rectangle {
+        y: parent.height * (i + 1) / 5;
+        height: 1px;
+        background: Theme.border.with-alpha(0.6);
+    }
+    if root.area-path != "": Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 40;
+        fill: root.tone.with-alpha(0.12);
+        commands: root.area-path;
+    }
+    if root.line-path != "": Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 40;
+        stroke: root.tone;
+        stroke-width: 2px;
+        commands: root.line-path;
+    }
+}
