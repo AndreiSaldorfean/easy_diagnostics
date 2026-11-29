@@ -118,7 +118,7 @@ component EntryCard inherits Rectangle {
                 Button {
                     text: root.entry.reading ? "Reading…" : "Read";
                     primary: true;
-                    enabled: root.live && !root.entry.reading;
+                    enabled: root.live && root.entry.can-read && !root.entry.reading;
                     clicked => { AppState.guide-read(root.entry.index); }
                 }
             }
@@ -204,7 +204,7 @@ component EntryCard inherits Rectangle {
                 width: 36%;
                 alignment: start;
                 spacing: 6px;
-                Paper {
+                if root.entry.has-map: Paper {
                     height: self.width * root.entry.map.height / max(1, root.entry.map.width);
                     Image {
                         width: 100%;
@@ -213,12 +213,17 @@ component EntryCard inherits Rectangle {
                         image-fit: contain;
                     }
                 }
-                Text {
-                    text: root.entry.map-caption;
-                    color: Theme.faint;
-                    font-size: 11px;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
+                if !root.entry.has-map: Rectangle {
+                    height: 140px;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.surface-2;
+                    Text {
+                        text: "Image coming later";
+                        color: Theme.faint;
+                        font-size: 12px;
+                    }
                 }
             }
             VerticalLayout {
@@ -234,6 +239,80 @@ component EntryCard inherits Rectangle {
                 if root.entry.note != "": Field { label: "ON YOUR M52TU"; text: root.entry.note; }
             }
         }
+    }
+}
+
+// Header of one SID group; click to collapse or expand its cards.
+component GroupHeader inherits Rectangle {
+    in property <GuideEntry> entry;
+    height: 48px;
+    border-radius: Theme.radius;
+    background: ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+    border-width: 1px;
+    border-color: Theme.border;
+    animate background { duration: 120ms; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { AppState.guide-toggle-group(root.entry.group); }
+    }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        // Chevron: right when collapsed, down when open.
+        Rectangle {
+            width: 16px;
+            Path {
+                width: 12px;
+                height: 12px;
+                viewbox-width: 12;
+                viewbox-height: 12;
+                stroke: Theme.accent;
+                stroke-width: 2px;
+                commands: root.entry.collapsed ? "M 4 1.5 L 8.5 6 L 4 10.5" : "M 1.5 4 L 6 8.5 L 10.5 4";
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.entry.group;
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.entry.count + (root.entry.count == 1 ? " service" : " services");
+            color: Theme.muted;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            Pill {
+                width: self.preferred-width;
+                text: root.entry.count-supported + " supported";
+                tone: root.entry.count-supported > 0 ? Theme.good : Theme.faint;
+            }
+        }
+    }
+}
+
+component TextButton inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    height: 30px;
+    width: label.preferred-width + 20px;
+    border-radius: 15px;
+    background: ta.has-hover ? Theme.surface-3 : transparent;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    label := Text {
+        text: root.text;
+        color: Theme.muted;
+        font-size: 12px;
+        font-weight: 600;
     }
 }
 
@@ -267,6 +346,15 @@ export component GuidePage inherits VerticalLayout {
             selected: AppState.guide-filter == 2;
             clicked => { AppState.guide-filter = 2; AppState.guide-filter-changed(); }
         }
+        Rectangle { width: 8px; }
+        TextButton {
+            text: "Expand all";
+            clicked => { AppState.guide-collapse-all(false); }
+        }
+        TextButton {
+            text: "Collapse all";
+            clicked => { AppState.guide-collapse-all(true); }
+        }
         if !AppState.connected: VerticalLayout {
             alignment: center;
             padding-left: 8px;
@@ -280,13 +368,16 @@ export component GuidePage inherits VerticalLayout {
     sv := ScrollView {
         vertical-stretch: 1;
         VerticalLayout {
+            x: 0;
+            y: 0;
             width: sv.visible-width;
             height: self.preferred-height;
             alignment: start;
             spacing: Theme.gap;
             padding-right: 14px;
-            for e in AppState.guide: EntryCard {
-                entry: e;
+            for e in AppState.guide: VerticalLayout {
+                if e.is-header: GroupHeader { entry: e; }
+                if !e.is-header: EntryCard { entry: e; }
             }
             if AppState.guide.length == 0: Text {
                 text: AppState.guide-filter == 1 ? "Nothing on this connection is supported yet." : "Every service is supported.";

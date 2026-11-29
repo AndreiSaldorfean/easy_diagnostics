@@ -1,168 +1,223 @@
-//! Services guide: one entry per ISO 15031-5 service / PID, in the format of
-//! the libOBD2 diagnostic quick reference (doc/quickref in libOBD2): function,
-//! why we need it, role in the car, values, ideal range, meaning of the values,
-//! with the quick reference's engine location map.
+//! Services guide: one card per libOBD2 service (ISO 15031-5 SIDs $01-$0A), in
+//! the format of the libOBD2 diagnostic quick reference: function, why we need
+//! it, role in the car, values, ideal range, meaning of the values, and the
+//! engine location map.
 //!
-//! The text is plain-text copies of `doc/quickref/entries/*.tex`; the maps are
-//! cropped from `quickref_v1.pdf` or rendered from `fig/*.svg`.
+//! The cards live in `assets/guide/entries.txt` (format described at its top),
+//! the maps in `assets/guide/maps/`, rendered from the quick reference's
+//! `fig/e46_zoom_*.svg`.
 
 use diag_core::backend::Service;
+use diag_core::DtcStatus;
 use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
+use std::sync::OnceLock;
 
+const ENTRIES_TXT: &str = include_str!("../assets/guide/entries.txt");
+
+/// What the Read button does for a card.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Read {
+    /// This libOBD2 build cannot request it yet.
+    None,
+    Service(Service),
+    /// Reads the fault memory and shows the codes with this status.
+    Dtcs(DtcStatus),
+    /// Clearing the fault memory: supported with the fault memory, but done from
+    /// the Fault codes page, never from a Read button.
+    ClearDtcs,
+}
+
+#[derive(Debug, Clone)]
 pub struct Entry {
-    /// e.g. `PID $05`, `SID $09`.
-    pub code: &'static str,
-    /// The service the entry belongs to, e.g. `SID $01 · Current data`.
-    pub group: &'static str,
-    /// `Sensor` or `Function`, as in the quick reference.
-    pub kind: &'static str,
-    pub name: &'static str,
-    /// libOBD2 `libobd2_sid_t` name(s).
-    pub api: &'static str,
-    pub function: &'static str,
-    pub why: &'static str,
-    pub role: &'static str,
-    pub values: &'static str,
-    pub ideal: &'static str,
-    pub meaning: &'static str,
-    /// "On your M52TU": whether the MS42 reports it. Empty when the entry has none.
-    pub note: &'static str,
-    /// Where the part sits in the car (PNG).
-    pub map: &'static [u8],
-    pub map_caption: &'static str,
-    /// What the app requests for this entry. Empty: this libOBD2 build cannot read it yet.
-    pub services: &'static [Service],
+    /// e.g. `PID $05`, `SID $02 · PID $0C`, `SID $09 VIN`. Unique.
+    pub code: String,
+    /// e.g. `SID $01 · Current data`.
+    pub group: String,
+    /// `Sensor`, `Function` or `Actuator`.
+    pub kind: String,
+    pub name: String,
+    /// libOBD2 service name.
+    pub api: String,
+    pub function: String,
+    pub why: String,
+    pub role: String,
+    pub values: String,
+    pub ideal: String,
+    pub meaning: String,
+    /// "On your M52TU". Empty when the card has none.
+    pub note: String,
+    /// Key of the location map, `assets/guide/maps/<map>.png`; empty: image later.
+    pub map: String,
+    pub read: Read,
 }
 
 impl Entry {
     /// A value that changes while driving, worth graphing over time.
     pub fn graphable(&self) -> bool {
-        !self.services.is_empty() && self.services.iter().all(|s| s.is_live())
+        matches!(self.read, Read::Service(s) if s.is_live())
+    }
+
+    /// The session requests behind Read, for matching answers to cards.
+    pub fn service(&self) -> Option<Service> {
+        match self.read {
+            Read::Service(s) => Some(s),
+            _ => None,
+        }
     }
 }
 
-macro_rules! asset {
-    ($name:literal) => {
-        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/guide/", $name))
+macro_rules! maps {
+    ($($key:literal),* $(,)?) => {
+        &[$(($key, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/guide/maps/", $key, ".png")))),*]
     };
 }
 
-pub const ENTRIES: &[Entry] = &[
-    Entry {
-        code: "PID $05",
-        group: "SID $01 · Current data",
-        kind: "Sensor",
-        name: "Engine coolant temperature",
-        api: "OBD_GET_COOLANT_TEMP",
-        function: "A thermistor (NTC) whose resistance falls as the coolant warms. The DME feeds it from \
-            5 V through a resistor and reads the voltage across it.",
-        why: "Engine temperature sets cold-start enrichment, idle speed, ignition timing and when \
-            closed-loop fuel control and the OBD monitors may start.",
-        role: "On M52TU / M54 it sits in the cylinder head under the intake manifold and also drives the \
-            electrically heated map thermostat: the DME lets the engine run hot at part load and cools it \
-            down at full load. The E39 / E46 cluster gauge is damped and stays in the middle from about \
-            75 to 110 °C; this PID shows the real value.",
-        values: "int16_t, °C, −40 to 215. Read once per second for a gauge.",
-        ideal: "Warm engine 88–110 °C (part load near 105–110, full load near 90). Cold engine after a \
-            night: within 3 °C of the intake air temperature (PID $0F).",
-        meaning: "Stuck at −40: open circuit, plug off or broken wire.\n\
-            Stuck at 215 or far too high on a cold engine: short circuit.\n\
-            Below 80 after 15 minutes of driving: thermostat stuck open (P0128).\n\
-            Above 115–120: overheating, check expansion tank, water pump (plastic impeller on M52 / M54), \
-            radiator, viscous fan and auxiliary fan.",
-        note: "",
-        map: asset!("01_05_map.png"),
-        map_caption: "Rear of the cylinder head, intake side, under the intake manifold",
-        services: &[Service::CoolantTemp],
-    },
-    Entry {
-        code: "PID $0C",
-        group: "SID $01 · Current data",
-        kind: "Sensor",
-        name: "Engine speed (crankshaft position sensor)",
-        api: "OBD_GET_ENGINE_RPM",
-        function: "A Hall-effect sensor faces a steel wheel with 60 teeth, two of them missing. Each tooth \
-            gives one pulse; the DME counts pulses per second for the engine speed and uses the gap to know \
-            the crank angle.",
-        why: "Without it the DME cannot time ignition or injection: the engine cranks but does not start. \
-            The tiny speed changes between teeth are also how misfires are detected.",
-        role: "M52TU / M54: at the rear of the engine block, reading the increment wheel near the flywheel. \
-            A failing sensor typically cuts out when hot: stalling, no tachometer, no restart until it cools.",
-        values: "float, rpm, 0 to 16383.75 (steps of 0.25). Read 5–10 times per second for a tachometer.",
-        ideal: "Warm idle 700 ± 50 rpm (M54), cold start 900–1200 rpm falling over the first minute. \
-            Rev limit about 6500 rpm.",
-        meaning: "0 while cranking: crankshaft sensor or its wiring (P0335).\n\
-            Idle hunting by more than 100 rpm or above 900 rpm warm: unmetered air (crankcase vent valve, \
-            intake boot, vacuum hoses) or a sticking idle control valve.\n\
-            Idle dipping below 600 rpm with AC on: idle control valve dirty.",
-        note: "",
-        map: asset!("01_0c_map.png"),
-        map_caption: "Rear of the engine block, at the flywheel, intake side",
-        services: &[],
-    },
-    Entry {
-        code: "PID $0D",
-        group: "SID $01 · Current data",
-        kind: "Sensor",
-        name: "Vehicle speed",
-        api: "OBD_GET_VEHICLE_SPEED",
-        function: "The road speed of the car. On the E46 the ABS / DSC computes it from the four wheel speed \
-            sensors and sends it to the DME.",
-        why: "Idle control, speed-dependent fuel cut, cruise control and the monitors (some only run at \
-            speed) all use it.",
-        role: "Each wheel has an active (Hall) sensor reading a toothed ring on the hub; the DSC module turns \
-            the four signals into vehicle speed.",
-        values: "uint8_t, km/h, 0–255. Read twice per second for a speedometer.",
-        ideal: "Within 2–3 % of a GPS speed (the speedometer reads a little high by design).",
-        meaning: "0 while driving: DSC / ABS fault or CAN problem (ABS and DSC lights on).\n\
-            Erratic: one wheel speed sensor or its ring.",
-        note: "Supported.",
-        map: asset!("01_0d_map.png"),
-        map_caption: "Wheel speed sensors at the four hubs, via the DSC",
-        services: &[],
-    },
-    Entry {
-        code: "PID $10",
-        group: "SID $01 · Current data",
-        kind: "Sensor",
-        name: "Mass air flow (hot-film air mass meter)",
-        api: "OBD_GET_MAF_FLOW_RATE",
-        function: "A thin film is heated to a fixed temperature above the intake air. The more air flows \
-            past, the more heating power it needs; the electronics turn that power into grams of air per second.",
-        why: "On M52 / M54 the air mass is the main load signal: the DME calculates the injected fuel from \
-            it. A wrong air mass means a wrong mixture.",
-        role: "Between the air filter housing and the rubber intake boot. Air entering after it (cracked \
-            boot, crankcase vent valve, DISA valve seal) is unmetered and makes the engine run lean.",
-        values: "float, g/s, 0 to 655.35.",
-        ideal: "Warm idle about 3.5–5 g/s. Full throttle near the rev limit about 150 g/s (M54B25, 192 hp) \
-            and 180 g/s (M54B30, 231 hp). Rule of thumb: power in hp ≈ 1.25 × peak g/s.",
-        meaning: "Too low at full throttle (under 80 % of the above) with positive fuel trims: aged or dirty HFM.\n\
-            Normal reading but positive trims at idle that improve with revs: air leak after the HFM.\n\
-            Drop-outs to 0 or spikes: plug or wiring (P0100–P0103).",
-        note: "",
-        map: asset!("01_10_map.png"),
-        map_caption: "Front left: air filter box, air mass meter, intake boot, throttle",
-        services: &[],
-    },
-    Entry {
-        code: "SID $09",
-        group: "SID $09 · Vehicle information",
-        kind: "Function",
-        name: "Vehicle information (VIN, calibration)",
-        api: "OBD_GET_VIN, OBD_GET_CALID, OBD_GET_CVN, OBD_GET_IPT",
-        function: "The VIN, the software (calibration) IDs and their checksums (CVN), and the in-use \
-            performance counters.",
-        why: "Identifies the car and its software: a changed CVN means modified (tuned) software.",
-        role: "Stored in the DME.",
-        values: "VIN char[20] (last 17 characters); CALID 16 characters each; CVN 4 bytes each; IPT 16 counters.",
-        ideal: "VIN matches the car.",
-        meaning: "",
-        note: "Usually not supported: SID $09 became mandatory later. The VIN is in the BMW-specific memory.",
-        map: asset!("09_map.png"),
-        map_caption: "Stored in the DME",
-        services: &[Service::Vin, Service::CalId],
-    },
+/// Every location map, by the key the entries use.
+const MAPS: &[(&str, &[u8])] = maps![
+    "ambient", "baro", "cats", "cluster", "crank", "dme", "ect", "fuel", "hfm", "iat", "inject",
+    "load", "monitor", "o2", "pedal", "purge", "speed", "throttle", "timing", "trims", "volt", "warmup",
 ];
+
+pub fn map_png(key: &str) -> Option<&'static [u8]> {
+    MAPS.iter().find(|(k, _)| *k == key).map(|(_, png)| *png)
+}
+
+fn group_label(sid: &str) -> Option<&'static str> {
+    Some(match sid {
+        "$01" => "SID $01 · Current data",
+        // Defined by SAE J1979 after ISO 15031-5:2006, which reserves them.
+        "$01 J1979" => "SID $01 · Current data, later SAE J1979 PIDs",
+        "$02" => "SID $02 · Freeze frame",
+        "$03" => "SID $03 · Stored trouble codes",
+        "$04" => "SID $04 · Clear trouble codes",
+        "$05" => "SID $05 · Oxygen sensor tests",
+        "$06" => "SID $06 · Monitor test results",
+        "$07" => "SID $07 · Pending trouble codes",
+        "$08" => "SID $08 · On-board tests",
+        "$09" => "SID $09 · Vehicle information",
+        "$0A" => "SID $0A · Permanent trouble codes",
+        _ => return None,
+    })
+}
+
+fn read_from(key: &str) -> Option<Read> {
+    Some(match key {
+        "" => Read::None,
+        "coolant" => Read::Service(Service::CoolantTemp),
+        "vin" => Read::Service(Service::Vin),
+        "calid" => Read::Service(Service::CalId),
+        "dtc-stored" => Read::Dtcs(DtcStatus::Stored),
+        "dtc-pending" => Read::Dtcs(DtcStatus::Pending),
+        "dtc-permanent" => Read::Dtcs(DtcStatus::Permanent),
+        "dtc-clear" => Read::ClearDtcs,
+        _ => return None,
+    })
+}
+
+/// Parses `entries.txt`. Errors name the line, so a typo fails the tests, not the user.
+pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
+    let mut out: Vec<Entry> = Vec::new();
+    let mut cur: Option<Entry> = None;
+    let mut last_key = String::new();
+
+    let finish = |e: Entry, out: &mut Vec<Entry>| -> Result<(), String> {
+        for (field, v) in [("sid", &e.group), ("kind", &e.kind), ("name", &e.name), ("api", &e.api)] {
+            if v.is_empty() {
+                return Err(format!("{}: no {field}", e.code));
+            }
+        }
+        if !e.map.is_empty() && map_png(&e.map).is_none() {
+            return Err(format!("{}: unknown map {:?}", e.code, e.map));
+        }
+        out.push(e);
+        Ok(())
+    };
+
+    for (n, line) in text.lines().enumerate() {
+        let n = n + 1;
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(code) = line.strip_prefix("== ") {
+            if let Some(e) = cur.take() {
+                finish(e, &mut out)?;
+            }
+            let code = code.trim().to_string();
+            if out.iter().any(|e| e.code == code) {
+                return Err(format!("line {n}: {code} is defined twice"));
+            }
+            cur = Some(Entry {
+                code,
+                group: String::new(),
+                kind: String::new(),
+                name: String::new(),
+                api: String::new(),
+                function: String::new(),
+                why: String::new(),
+                role: String::new(),
+                values: String::new(),
+                ideal: String::new(),
+                meaning: String::new(),
+                note: String::new(),
+                map: String::new(),
+                read: Read::None,
+            });
+            last_key.clear();
+            continue;
+        }
+        let Some(e) = cur.as_mut() else {
+            return Err(format!("line {n}: text before the first card"));
+        };
+        if line.starts_with(char::is_whitespace) {
+            let field = text_field(e, &last_key).ok_or_else(|| format!("line {n}: continuation of {last_key:?}"))?;
+            field.push('\n');
+            field.push_str(line.trim());
+            continue;
+        }
+        let (key, value) = line.split_once(':').ok_or_else(|| format!("line {n}: expected key: value"))?;
+        let (key, value) = (key.trim(), value.trim());
+        match key {
+            "like" => {
+                let base = out.iter().find(|b| b.code == value).ok_or_else(|| format!("line {n}: like {value}: no such card before it"))?;
+                *e = Entry { code: e.code.clone(), ..base.clone() };
+            }
+            "sid" => e.group = group_label(value).ok_or_else(|| format!("line {n}: unknown sid {value}"))?.to_string(),
+            "map" => e.map = value.to_string(),
+            "read" => e.read = read_from(value).ok_or_else(|| format!("line {n}: unknown read {value}"))?,
+            _ => {
+                let field = text_field(e, key).ok_or_else(|| format!("line {n}: unknown key {key}"))?;
+                *field = value.to_string();
+            }
+        }
+        last_key = key.to_string();
+    }
+    if let Some(e) = cur.take() {
+        finish(e, &mut out)?;
+    }
+    Ok(out)
+}
+
+fn text_field<'a>(e: &'a mut Entry, key: &str) -> Option<&'a mut String> {
+    Some(match key {
+        "kind" => &mut e.kind,
+        "name" => &mut e.name,
+        "api" => &mut e.api,
+        "function" => &mut e.function,
+        "why" => &mut e.why,
+        "role" => &mut e.role,
+        "values" => &mut e.values,
+        "ideal" => &mut e.ideal,
+        "meaning" => &mut e.meaning,
+        "note" => &mut e.note,
+        _ => return None,
+    })
+}
+
+/// Every card, parsed once. The file is part of the binary, so a parse error is a build mistake.
+pub fn entries() -> &'static [Entry] {
+    static ENTRIES: OnceLock<Vec<Entry>> = OnceLock::new();
+    ENTRIES.get_or_init(|| parse(ENTRIES_TXT).unwrap_or_else(|e| panic!("assets/guide/entries.txt: {e}")))
+}
 
 /// Decodes an embedded PNG. The assets are ours, so a bad one is a build mistake.
 pub fn image(png: &[u8]) -> Image {
@@ -178,19 +233,77 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_image_decodes() {
-        for e in ENTRIES {
-            assert!(image(e.map).size().width > 0, "{}", e.code);
+    fn entries_parse_and_are_complete() {
+        let all = parse(ENTRIES_TXT).unwrap();
+        assert_eq!(all.len(), 263, "one card per ISO 15031-5 parameter, plus the later SAE J1979 PIDs");
+        for e in &all {
+            for (field, v) in [("function", &e.function), ("why", &e.why), ("role", &e.role), ("values", &e.values)] {
+                assert!(!v.is_empty(), "{}: no {field}", e.code);
+            }
+        }
+    }
+
+    #[test]
+    fn every_libobd2_service_has_a_card() {
+        let all = parse(ENTRIES_TXT).unwrap();
+        // The libobd2_sid_t services of libOBD2 v0.2.0, plus the $05 / $06 / $08 request functions.
+        let apis: Vec<&str> = all.iter().map(|e| e.api.as_str()).collect();
+        for api in [
+            "OBD_GET_VIN", "OBD_GET_CALID", "OBD_GET_CVN", "OBD_GET_IPT", "OBD_GET_COOLANT_TEMP",
+            "OBD_GET_PIDS_SUPPORTED_41_60", "OBD_GET_O2_SENSORS_PRESENT_4BANKS", "OBD_GET_WIDE_O2_I_B2S4",
+            "OBD_GET_MAX_MAF", "OBD_GET_FF_INTAKE_AIR_TEMP", "OBD_GET_PERMANENT_DTCS", "OBD_CLEAR_DTCS",
+            "LibOBD2_RequestO2SensorTest()", "LibOBD2_RequestMonitorTests()", "LibOBD2_RequestControl()",
+        ] {
+            assert!(apis.contains(&api), "{api} has no card");
+        }
+    }
+
+    #[test]
+    fn every_iso_15031_5_current_data_pid_has_a_card() {
+        // ISO 15031-5:2006 Annex B defines $01 PIDs $00-$5A; $5B-$FF are reserved there.
+        let all = parse(ENTRIES_TXT).unwrap();
+        let has = |code: &str| all.iter().any(|e| e.code == code);
+        for pid in 0x00..=0x5A_u8 {
+            let code = format!("PID ${pid:02X}");
+            assert!(has(&code), "{code} has no card");
+        }
+        for t in 1..=0x0A_u8 {
+            assert!(has(&format!("SID $05 · TID ${t:02X}")), "$05 TID ${t:02X}");
+        }
+        for m in [0x01_u8, 0x10, 0x21, 0x24, 0x31, 0x39, 0x3D, 0x41, 0x50, 0x61, 0x71, 0x81, 0xA1, 0xAD] {
+            assert!(has(&format!("SID $06 · MID ${m:02X}")), "$06 MID ${m:02X}");
+        }
+        assert!(has("SID $09 ECU name"));
+    }
+
+    #[test]
+    fn like_copies_then_overrides() {
+        let all = parse(ENTRIES_TXT).unwrap();
+        let b2s2 = all.iter().find(|e| e.code == "PID $19").unwrap();
+        assert_eq!(b2s2.api, "OBD_GET_O2_B2S2");
+        assert!(b2s2.why.contains("checks that the catalyst")); // from PID $15 via like
+        let cvn = all.iter().find(|e| e.code == "SID $09 CVN").unwrap();
+        assert_eq!(cvn.read, Read::None, "an empty read: clears the inherited one");
+    }
+
+    #[test]
+    fn reports_mistakes_with_the_line() {
+        assert!(parse("== A\nsid: $01\nkind: x\nname: n\napi: a\nmap: nope\n").unwrap_err().contains("unknown map"));
+        assert!(parse("== A\nbogus: 1\n").unwrap_err().contains("line 2"));
+        assert!(parse("== A\nlike: B\n").unwrap_err().contains("no such card"));
+    }
+
+    #[test]
+    fn every_map_decodes() {
+        for (key, png) in MAPS {
+            assert!(image(png).size().width > 0, "{key}");
         }
     }
 
     #[test]
     fn only_live_values_graph() {
-        for e in ENTRIES {
-            if e.graphable() {
-                assert!(e.services.iter().all(|s| s.is_live()), "{}", e.code);
-            }
-        }
-        assert!(!ENTRIES.iter().find(|e| e.code == "SID $09").unwrap().graphable());
+        let all = parse(ENTRIES_TXT).unwrap();
+        let graphable: Vec<&str> = all.iter().filter(|e| e.graphable()).map(|e| e.code.as_str()).collect();
+        assert_eq!(graphable, ["PID $05"]);
     }
 }

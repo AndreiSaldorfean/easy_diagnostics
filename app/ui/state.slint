@@ -49,8 +49,13 @@ export struct ConsoleLine {
 }
 
 // One service / PID in the services guide, in the quick reference's format.
+// A row of the guide list: a SID group header, or one card of that group.
 export struct GuideEntry {
-    index: int,          // position in the guide, passed back to guide-read / guide-graph
+    is-header: bool,     // a group header: group, count, count-supported, collapsed are set
+    count: int,          // header: cards in the group (after the filter)
+    count-supported: int,
+    collapsed: bool,
+    index: int,          // card: position in the guide, passed back to guide-read / guide-graph
     code: string,        // "PID $05", "SID $09"
     group: string,       // "SID $01 · Current data"
     kind: string,        // Sensor | Function
@@ -64,9 +69,10 @@ export struct GuideEntry {
     meaning: string,
     note: string,        // "On your M52TU", may be empty
     map: image,
-    map-caption: string,
+    has-map: bool,       // false: image comes later
     supported: bool,
     support-note: string,
+    can-read: bool,
     can-graph: bool,
     value: string,       // last value read, "" before the first read
     value-at: string,
@@ -191,6 +197,8 @@ export global AppState {
     in property <string> guide-graph-min: "--";
     in property <string> guide-graph-max: "--";
     callback guide-filter-changed();
+    callback guide-toggle-group(string);            // the group label
+    callback guide-collapse-all(bool);              // true collapse, false expand
     callback guide-read(int);
     callback guide-graph(int);
 

@@ -63,13 +63,13 @@ fn obd_request(s: Service) -> &'static str {
 /// What the guide knows about one entry on this connection.
 #[derive(Default)]
 struct GuideRuntime {
-    /// Last value of each of the entry's services.
-    values: Vec<(Service, String)>,
+    /// Last value read, as shown.
+    value: String,
     value_at: String,
     /// The last read failed, with why.
     failed: Option<String>,
-    /// Services still to answer the read in progress.
-    pending: usize,
+    /// A read is in progress.
+    pending: bool,
     /// The ECU refused one of the entry's requests on this connection.
     refused: bool,
 }
@@ -116,8 +116,10 @@ struct Controller {
     live_page: bool,
     // Services guide
     guide: Rc<VecModel<GuideEntry>>,
-    guide_maps: Vec<Image>,
+    guide_maps: Vec<Option<Image>>,
     guide_rt: Vec<GuideRuntime>,
+    /// Labels of the collapsed SID groups.
+    guide_collapsed: BTreeSet<String>,
     /// The entry being graphed, and its history.
     graph: Option<usize>,
     graph_hist: history::History,
@@ -184,8 +186,9 @@ impl Controller {
             sim_dtcs_text: String::new(),
             live_page: false,
             guide,
-            guide_maps: guide::ENTRIES.iter().map(|e| guide::image(e.map)).collect(),
-            guide_rt: guide::ENTRIES.iter().map(|_| GuideRuntime::default()).collect(),
+            guide_maps: Controller::guide_maps(),
+            guide_rt: guide::entries().iter().map(|_| GuideRuntime::default()).collect(),
+            guide_collapsed: guide::entries().iter().map(|e| e.group.clone()).collect(),
             graph: None,
             graph_hist: history::History::new(120.0),
         };
@@ -561,11 +564,9 @@ impl Controller {
         if self.live_page {
             services.push(Service::CoolantTemp);
         }
-        if let Some(i) = self.graph {
-            for s in guide::ENTRIES[i].services {
-                if !services.contains(s) {
-                    services.push(*s);
-                }
+        if let Some(s) = self.graph.and_then(|i| guide::entries()[i].service()) {
+            if !services.contains(&s) {
+                services.push(s);
             }
         }
         let live_page = self.live_page;
@@ -630,6 +631,7 @@ impl Controller {
     }
 
     fn on_dtcs(&mut self, list: Vec<Dtc>, new: Vec<Dtc>, cleared: Vec<Dtc>, baseline: bool) {
+        self.guide_dtcs(&list);
         let now = clock();
         for d in &list {
             self.dtc_first_seen.entry(d.code.clone()).or_insert_with(|| now.clone());
@@ -762,100 +764,153 @@ impl Controller {
 
     // ---- services guide -------------------------------------------------------------
 
-    /// Whether this connection can read entry `i`, and why (shown under the title).
+    /// Decodes every location map once; cards that share a map share the image.
+    fn guide_maps() -> Vec<Option<Image>> {
+        let mut decoded: BTreeMap<&str, Image> = BTreeMap::new();
+        guide::entries()
+            .iter()
+            .map(|e| {
+                let png = guide::map_png(&e.map)?;
+                Some(decoded.entry(e.map.as_str()).or_insert_with(|| guide::image(png)).clone())
+            })
+            .collect()
+    }
+
+    /// Whether this connection can read card `i`, and why (shown under the title).
     fn guide_support(&self, i: usize) -> (bool, String) {
-        let e = &guide::ENTRIES[i];
-        if e.services.is_empty() {
-            return (false, "libOBD2 in this build cannot request it yet.".into());
-        }
+        let e = &guide::entries()[i];
         if self.guide_rt[i].refused {
             return (false, "The ECU refused this request on this connection.".into());
         }
-        // Before the first connect there is no backend yet: every backend runs the same libOBD2.
-        if let Some(caps) = &self.caps {
-            if let Some(s) = e.services.iter().find(|s| !caps.services.contains(s)) {
-                return (false, format!("{} cannot request {} yet.", caps.backend, s.label()));
-            }
+        let backend = self.caps.as_ref().map(|c| c.backend.as_str()).unwrap_or("This backend");
+        let ready = if self.connected { "Press Read for the current value." } else { "Connect to read it from the ECU." };
+        // Before the first connect there is no backend yet: assume what every backend has.
+        match e.read {
+            guide::Read::None => (false, "libOBD2 in this build cannot request it yet.".into()),
+            guide::Read::Service(s) => match &self.caps {
+                Some(c) if !c.services.contains(&s) => (false, format!("{backend} cannot request {} yet.", s.label())),
+                _ => (true, format!("Read by libOBD2. {ready}")),
+            },
+            guide::Read::Dtcs(_) => match &self.caps {
+                Some(c) if !c.dtcs => (false, format!("{backend} cannot read the fault memory yet.")),
+                _ => (true, format!("Read from the fault memory. {ready}")),
+            },
+            guide::Read::ClearDtcs => match &self.caps {
+                Some(c) if !c.dtcs => (false, format!("{backend} cannot clear the fault memory yet.")),
+                _ => (true, "Clear the codes from the Fault codes page.".into()),
+            },
         }
-        let note = if self.connected {
-            "Read by libOBD2. Press Read for the current value."
-        } else {
-            "Read by libOBD2. Connect to read it from the ECU."
-        };
-        (true, note.into())
     }
 
     fn guide_row(&self, i: usize) -> GuideEntry {
-        let e = &guide::ENTRIES[i];
+        let e = &guide::entries()[i];
         let rt = &self.guide_rt[i];
         let (supported, support_note) = self.guide_support(i);
+        let map = &self.guide_maps[i];
         let (value, failed) = match &rt.failed {
             Some(why) => (why.clone(), true),
-            None => {
-                let multi = e.services.len() > 1;
-                let parts: Vec<String> = rt
-                    .values
-                    .iter()
-                    .map(|(s, v)| if multi { format!("{}: {v}", s.label()) } else { v.clone() })
-                    .collect();
-                (parts.join("   ·   "), false)
-            }
+            None => (rt.value.clone(), false),
         };
         GuideEntry {
             index: i as i32,
-            code: e.code.into(),
-            group: e.group.into(),
-            kind: e.kind.into(),
-            name: e.name.into(),
-            api: e.api.into(),
-            function: e.function.into(),
-            why: e.why.into(),
-            role: e.role.into(),
-            values: e.values.into(),
-            ideal: e.ideal.into(),
-            meaning: e.meaning.into(),
-            note: e.note.into(),
-            map: self.guide_maps[i].clone(),
-            map_caption: e.map_caption.into(),
+            code: e.code.as_str().into(),
+            group: e.group.as_str().into(),
+            kind: e.kind.as_str().into(),
+            name: e.name.as_str().into(),
+            api: e.api.as_str().into(),
+            function: e.function.as_str().into(),
+            why: e.why.as_str().into(),
+            role: e.role.as_str().into(),
+            values: e.values.as_str().into(),
+            ideal: e.ideal.as_str().into(),
+            meaning: e.meaning.as_str().into(),
+            note: e.note.as_str().into(),
+            map: map.clone().unwrap_or_default(),
+            has_map: map.is_some(),
             supported,
             support_note: support_note.into(),
+            can_read: matches!(e.read, guide::Read::Service(_) | guide::Read::Dtcs(_)),
             can_graph: e.graphable(),
             value: value.into(),
             value_at: rt.value_at.clone().into(),
             value_failed: failed,
-            reading: rt.pending > 0,
+            reading: rt.pending,
             graphing: self.graph == Some(i),
+            ..Default::default()
         }
     }
 
-    /// Rebuilds the guide list for the current filter.
+    /// Rebuilds the guide list: per SID group a header, then its cards unless the
+    /// group is collapsed. Groups with no card left after the filter are hidden.
     fn build_guide(&mut self) {
+        let all = guide::entries();
         let filter = self.ui.upgrade().map(|ui| ui.global::<AppState>().get_guide_filter()).unwrap_or(0);
-        let supported: Vec<bool> = (0..guide::ENTRIES.len()).map(|i| self.guide_support(i).0).collect();
-        let rows: Vec<GuideEntry> = (0..guide::ENTRIES.len())
-            .filter(|&i| match filter {
-                1 => supported[i],
-                2 => !supported[i],
-                _ => true,
-            })
-            .map(|i| self.guide_row(i))
-            .collect();
+        let supported: Vec<bool> = (0..all.len()).map(|i| self.guide_support(i).0).collect();
+        let mut groups: Vec<&str> = Vec::new();
+        for e in all {
+            if !groups.contains(&e.group.as_str()) {
+                groups.push(&e.group);
+            }
+        }
+        groups.sort(); // "SID $01 …" … "SID $0A …": by service number
+        let mut rows: Vec<GuideEntry> = Vec::new();
+        for group in groups {
+            let cards: Vec<usize> = (0..all.len())
+                .filter(|&i| all[i].group == group)
+                .filter(|&i| match filter {
+                    1 => supported[i],
+                    2 => !supported[i],
+                    _ => true,
+                })
+                .collect();
+            if cards.is_empty() {
+                continue;
+            }
+            let collapsed = self.guide_collapsed.contains(group);
+            rows.push(GuideEntry {
+                is_header: true,
+                group: group.into(),
+                count: cards.len() as i32,
+                count_supported: cards.iter().filter(|&&i| supported[i]).count() as i32,
+                collapsed,
+                index: -1,
+                ..Default::default()
+            });
+            if !collapsed {
+                rows.extend(cards.iter().map(|&i| self.guide_row(i)));
+            }
+        }
         self.guide.set_vec(rows);
         let n_supported = supported.iter().filter(|s| **s).count() as i32;
         self.with_state(|s| {
-            s.set_guide_count_all(guide::ENTRIES.len() as i32);
+            s.set_guide_count_all(all.len() as i32);
             s.set_guide_count_supported(n_supported);
         });
+    }
+
+    fn guide_toggle_group(&mut self, group: SharedString) {
+        let group = group.to_string();
+        if !self.guide_collapsed.remove(&group) {
+            self.guide_collapsed.insert(group);
+        }
+        self.build_guide();
+    }
+
+    fn guide_collapse_all(&mut self, collapse: bool) {
+        self.guide_collapsed = if collapse { guide::entries().iter().map(|e| e.group.clone()).collect() } else { BTreeSet::new() };
+        self.build_guide();
     }
 
     /// Updates the rows in place (keeps the scroll position); rebuilds when support changed.
     fn refresh_guide(&mut self) {
         let mut rebuild = false;
         for row in 0..self.guide.row_count() {
-            let Some(old) = self.guide.row_data(row) else { continue };
+            let Some(old) = self.guide.row_data(row).filter(|r| !r.is_header) else { continue };
             let new = self.guide_row(old.index as usize);
             rebuild |= new.supported != old.supported;
-            self.guide.set_row_data(row, new);
+            if new != old {
+                self.guide.set_row_data(row, new);
+            }
         }
         if rebuild {
             self.build_guide();
@@ -867,31 +922,32 @@ impl Controller {
     }
 
     fn guide_read(&mut self, index: i32) {
-        let Some(e) = guide::ENTRIES.get(index as usize) else { return };
         let i = index as usize;
+        let Some(e) = guide::entries().get(i) else { return };
         if self.session.is_none() || !self.connected || !self.guide_support(i).0 {
             return;
         }
-        self.guide_rt[i].pending = e.services.len();
-        self.guide_rt[i].failed = None;
-        if e.services.contains(&Service::Vin) {
-            self.read_info(); // keeps the Vehicle info page in step
-        } else if let Some(s) = &self.session {
-            for svc in e.services {
-                s.send(Command::Request(*svc));
+        match e.read {
+            guide::Read::Service(Service::Vin) => self.read_info(), // keeps the Vehicle info page in step
+            guide::Read::Service(svc) => {
+                if let Some(s) = &self.session {
+                    s.send(Command::Request(svc));
+                }
             }
+            guide::Read::Dtcs(_) => self.read_dtcs(),
+            guide::Read::None | guide::Read::ClearDtcs => return,
         }
+        self.guide_rt[i].pending = true;
+        self.guide_rt[i].failed = None;
         self.refresh_guide();
     }
 
     fn guide_graph(&mut self, index: i32) {
         let i = index as usize;
-        if i >= guide::ENTRIES.len() {
-            return;
-        }
+        let Some(e) = guide::entries().get(i) else { return };
         if self.graph == Some(i) {
             self.graph = None;
-        } else if self.connected && guide::ENTRIES[i].graphable() && self.guide_support(i).0 {
+        } else if self.connected && e.graphable() && self.guide_support(i).0 {
             self.graph = Some(i);
             self.graph_hist.clear();
             self.with_state(|s| {
@@ -911,18 +967,15 @@ impl Controller {
 
     fn guide_value(&mut self, service: Service, value: &Value, at: Duration) {
         let mut changed = false;
-        for (i, e) in guide::ENTRIES.iter().enumerate() {
-            if !e.services.contains(&service) {
+        for (i, e) in guide::entries().iter().enumerate() {
+            if e.service() != Some(service) {
                 continue;
             }
             let rt = &mut self.guide_rt[i];
-            match rt.values.iter_mut().find(|(s, _)| *s == service) {
-                Some(slot) => slot.1 = value.to_string(),
-                None => rt.values.push((service, value.to_string())),
-            }
+            rt.value = value.to_string();
             rt.value_at = clock();
             rt.failed = None;
-            rt.pending = rt.pending.saturating_sub(1);
+            rt.pending = false;
             changed = true;
 
             if self.graph == Some(i) {
@@ -951,7 +1004,22 @@ impl Controller {
         }
     }
 
-    fn guide_error(&mut self, service: Service, error: &DiagError) {
+    /// The fault memory was read (by the guide, the Fault codes page or the watch).
+    fn guide_dtcs(&mut self, list: &[Dtc]) {
+        for (i, e) in guide::entries().iter().enumerate() {
+            let guide::Read::Dtcs(status) = e.read else { continue };
+            let codes: Vec<&str> = list.iter().filter(|d| d.status == status).map(|d| d.code.as_str()).collect();
+            let rt = &mut self.guide_rt[i];
+            rt.value = if codes.is_empty() { "No codes".into() } else { codes.join("  ") };
+            rt.value_at = clock();
+            rt.failed = None;
+            rt.pending = false;
+        }
+        self.refresh_guide();
+    }
+
+    /// A read failed. `service` None: the fault memory read.
+    fn guide_error(&mut self, service: Option<Service>, error: &DiagError) {
         // The ECU answered, but not with the value: it does not support the request.
         let refused = match error {
             DiagError::Unsupported(_) => true,
@@ -959,12 +1027,17 @@ impl Controller {
             _ => false,
         };
         let mut changed = false;
-        for (i, e) in guide::ENTRIES.iter().enumerate() {
+        for (i, e) in guide::entries().iter().enumerate() {
+            let matches = match (service, e.read) {
+                (Some(s), guide::Read::Service(es)) => s == es,
+                (None, guide::Read::Dtcs(_)) => true,
+                _ => false,
+            };
             let rt = &mut self.guide_rt[i];
-            if !e.services.contains(&service) || (rt.pending == 0 && self.graph != Some(i)) {
+            if !matches || (!rt.pending && self.graph != Some(i)) {
                 continue;
             }
-            rt.pending = rt.pending.saturating_sub(1);
+            rt.pending = false;
             rt.failed = Some(error.to_string());
             rt.value_at = clock();
             rt.refused |= refused;
@@ -988,6 +1061,9 @@ impl Controller {
             if let Some(s) = &self.session {
                 s.send(Command::StopLive);
             }
+        }
+        for rt in &mut self.guide_rt {
+            rt.pending = false;
         }
         self.refresh_guide();
     }
@@ -1135,6 +1211,7 @@ impl Controller {
             }
             Event::Dtcs { list, new, cleared, baseline, .. } => self.on_dtcs(list, new, cleared, baseline),
             Event::DtcsUnavailable(why) => {
+                self.guide_error(None, &DiagError::Unsupported(why.clone()));
                 self.with_state(|s| s.set_dtc_reading(false));
                 self.console_answer(ConsoleReq::Dtcs, false, why.clone());
                 if !self.dtc_unavailable_noted {
@@ -1149,7 +1226,10 @@ impl Controller {
 
     fn on_error(&mut self, context: String, error: DiagError) {
         if let Some(svc) = Service::ALL.into_iter().find(|s| s.label() == context) {
-            self.guide_error(svc, &error);
+            self.guide_error(Some(svc), &error);
+        }
+        if context == "Fault codes" {
+            self.guide_error(None, &error);
         }
         if let Some(svc) = Service::ALL.into_iter().find(|s| s.label() == context) {
             self.console_answer(ConsoleReq::Service(svc), false, error.to_string());
@@ -1375,6 +1455,8 @@ fn main() -> Result<(), slint::PlatformError> {
     on!(on_guide_read, guide_read, arg);
     on!(on_guide_graph, guide_graph, arg);
     on!(on_guide_filter_changed, guide_filter_changed);
+    on!(on_guide_toggle_group, guide_toggle_group, arg);
+    on!(on_guide_collapse_all, guide_collapse_all, arg);
     on!(on_sim_changed, apply_sim);
     on!(on_sim_add_dtc, sim_add_dtc, arg);
     on!(on_sim_clear_dtcs, sim_clear_dtcs);

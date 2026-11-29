@@ -57,21 +57,29 @@ pub fn start_tour(ui: &AppWindow, dir: PathBuf) -> Timer {
         (23.0, Step::Shot("settings")),
         (23.1, Step::Ui(|s| s.set_page(5))),
         (23.5, Step::Shot("about")),
-        // Services guide: read the coolant and the vehicle info, graph the coolant.
+        // Services guide (cards in assets/guide/entries.txt order): read the coolant (7), the stored
+        // codes (171) and the VIN (258), graph the coolant.
         (23.6, Step::Ui(|s| s.set_page(10))),
         (24.0, Step::Shot("guide-open")),
         (24.1, Step::Ui(|s| {
-            s.invoke_guide_read(0);
-            s.invoke_guide_read(4);
-            s.invoke_guide_graph(0);
+            s.invoke_guide_toggle_group("SID $01 · Current data".into());
+            s.invoke_guide_read(7);
+            s.invoke_guide_read(171);
+            s.invoke_guide_read(258);
+            s.invoke_guide_graph(7);
         })),
         (29.0, Step::Shot("guide")),
         (29.1, Step::Ui(|s| {
-            s.set_guide_filter(2);
-            s.invoke_guide_filter_changed();
+            s.set_guide_filter(1);
+            s.invoke_guide_collapse_all(false);
         })),
-        (29.5, Step::Shot("guide-not-supported")),
-        (29.7, Step::Quit),
+        (29.5, Step::Shot("guide-supported")),
+        (29.6, Step::Ui(|s| {
+            s.set_guide_filter(2);
+            s.invoke_guide_collapse_all(true);
+        })),
+        (30.0, Step::Shot("guide-not-supported")),
+        (30.2, Step::Quit),
     ];
     let weak = ui.as_weak();
     let start = std::time::Instant::now();
