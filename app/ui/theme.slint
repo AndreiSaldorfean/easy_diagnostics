@@ -22,6 +22,16 @@ export global Theme {
     out property <length> radius-sm: 8px;
     out property <length> gap: 16px;
     out property <string> mono: "monospace";
+
+    // Notification / log level: 0 info, 1 good, 2 warn, 3 error.
+    public pure function level-color(level: int) -> color {
+        return level == 3 ? self.bad : level == 2 ? self.warn : level == 1 ? self.good : self.accent;
+    }
+
+    // Fault code status: stored | pending | permanent.
+    public pure function status-color(status: string) -> color {
+        return status == "pending" ? self.warn : status == "permanent" ? #c38bff : self.bad;
+    }
 }
 
 export component Card inherits Rectangle {

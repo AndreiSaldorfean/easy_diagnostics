@@ -74,6 +74,7 @@ struct AdapterInfo {
     fw: (u8, u8),
     protocols: Vec<Protocol>,
     services: Vec<Service>,
+    dtcs: bool,
     name: String,
 }
 
@@ -152,6 +153,7 @@ impl<T: ByteStream> AdapterBackend<T> {
                     fw,
                     protocols: Protocol::ALL.into_iter().filter(|p| protocols & (1 << p.wire_id()) != 0).collect(),
                     services: Service::ALL.into_iter().filter(|s| services & (1 << s.sid()) != 0).collect(),
+                    dtcs: services & crate::bridge::SERVICE_MASK_DTC != 0,
                     name,
                 });
                 Ok(())
@@ -173,6 +175,7 @@ impl<T: ByteStream> DiagBackend for AdapterBackend<T> {
                 protocols: i.protocols.clone(),
                 services: i.services.clone(),
                 ds2_raw: i.protocols.contains(&Protocol::Ds2),
+                dtcs: i.dtcs,
                 simulated: false,
             },
             // Unknown until the adapter says hello on connect.
@@ -181,6 +184,7 @@ impl<T: ByteStream> DiagBackend for AdapterBackend<T> {
                 protocols: Protocol::ALL.to_vec(),
                 services: Service::ALL.to_vec(),
                 ds2_raw: true,
+                dtcs: true,
                 simulated: false,
             },
         }
@@ -208,6 +212,22 @@ impl<T: ByteStream> DiagBackend for AdapterBackend<T> {
     fn ds2_raw(&mut self, addr: u8, payload: &[u8]) -> Result<Vec<u8>> {
         self.ensure_connected()?;
         self.result(Message::Ds2Raw { addr, payload: payload.to_vec() }, REQUEST_TIMEOUT)
+    }
+
+    fn read_dtcs(&mut self) -> Result<Vec<crate::Dtc>> {
+        self.ensure_connected()?;
+        if self.info.as_ref().is_some_and(|i| !i.dtcs) {
+            return Err(DiagError::Unsupported(crate::backend::NO_DTC_SUPPORT.into()));
+        }
+        Ok(crate::dtc::decode_list(&self.result(Message::ReadDtcs, REQUEST_TIMEOUT)?))
+    }
+
+    fn clear_dtcs(&mut self) -> Result<()> {
+        self.ensure_connected()?;
+        if self.info.as_ref().is_some_and(|i| !i.dtcs) {
+            return Err(DiagError::Unsupported(crate::backend::NO_DTC_SUPPORT.into()));
+        }
+        self.result(Message::ClearDtcs, REQUEST_TIMEOUT).map(|_| ())
     }
 
     fn disconnect(&mut self) -> Result<()> {
@@ -249,7 +269,8 @@ pub fn serve(backend: &mut dyn DiagBackend, stream: &mut dyn ByteStream, name: &
                     let ack = Message::HelloAck {
                         fw: (0, 1),
                         protocols: caps.protocols.iter().fold(0, |m, p| m | (1 << p.wire_id())),
-                        services: caps.services.iter().fold(0, |m, s| m | (1 << s.sid())),
+                        services: caps.services.iter().fold(0, |m, s| m | (1 << s.sid()))
+                            | if caps.dtcs { crate::bridge::SERVICE_MASK_DTC } else { 0 },
                         name: name.to_string(),
                     };
                     stream.write_all(&ack.encode(seq))?;
@@ -265,6 +286,8 @@ pub fn serve(backend: &mut dyn DiagBackend, stream: &mut dyn ByteStream, name: &
                 },
                 Message::Ds2Raw { addr, payload } => to_wire(backend.ds2_raw(addr, &payload)),
                 Message::Disconnect => to_wire(backend.disconnect().map(|_| Vec::new())),
+                Message::ReadDtcs => to_wire(backend.read_dtcs().map(|l| crate::dtc::encode_list(&l))),
+                Message::ClearDtcs => to_wire(backend.clear_dtcs().map(|_| Vec::new())),
                 _ => continue,
             };
             for ev in taps.lock().unwrap().drain(..) {

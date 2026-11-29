@@ -1,5 +1,6 @@
 //! The one interface the UI drives, whatever is underneath.
 
+use crate::dtc::Dtc;
 use crate::line::{serial_kline::SerialKLine, virtual_duplex, FrameTap};
 use crate::sim::{SimControls, VirtualEcu};
 use crate::{adapter, local::LocalLibBackend, DiagError, Result};
@@ -133,6 +134,8 @@ pub struct Capabilities {
     pub protocols: Vec<Protocol>,
     pub services: Vec<Service>,
     pub ds2_raw: bool,
+    /// Can read (and clear) the fault memory.
+    pub dtcs: bool,
     /// A simulated ECU is behind the line.
     pub simulated: bool,
 }
@@ -148,6 +151,14 @@ pub trait DiagBackend: Send {
     fn ds2_raw(&mut self, _addr: u8, _payload: &[u8]) -> Result<Vec<u8>> {
         Err(DiagError::Unsupported("DS2 raw requests".into()))
     }
+    /// Reads the fault memory (stored and pending codes).
+    fn read_dtcs(&mut self) -> Result<Vec<Dtc>> {
+        Err(DiagError::Unsupported(NO_DTC_SUPPORT.into()))
+    }
+    /// Clears the fault memory (OBD2 mode $04).
+    fn clear_dtcs(&mut self) -> Result<()> {
+        Err(DiagError::Unsupported(NO_DTC_SUPPORT.into()))
+    }
     fn disconnect(&mut self) -> Result<()>;
     /// Where to send every byte seen on the line, for the bus monitor.
     fn set_frame_tap(&mut self, tap: Option<FrameTap>);
@@ -158,6 +169,9 @@ pub trait DiagBackend: Send {
         None
     }
 }
+
+/// Why a real ECU's fault memory can't be read yet.
+pub const NO_DTC_SUPPORT: &str = "reading fault codes needs libOBD2 support (OBD2 modes $03/$04/$07, DS2 fault memory)";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BackendConfig {

@@ -1,0 +1,249 @@
+// Everything Rust reads and writes. Pages only talk to this global.
+
+export struct BusLine {
+    time: string,
+    dir: string,   // "TX", "RX", "5BD"
+    hex: string,
+    note: string,
+    ok: bool,
+}
+
+export struct LogLine {
+    time: string,
+    text: string,
+    level: int,    // 0 info, 1 good, 2 warn, 3 error
+}
+
+// A notification: in the bell panel, and briefly as a pop-up.
+export struct Notice {
+    id: int,
+    time: string,
+    title: string,
+    body: string,
+    level: int,    // 0 info, 1 good, 2 warn, 3 error
+    read: bool,
+}
+
+export struct DtcRow {
+    code: string,
+    description: string,
+    system: string,
+    status: string,      // stored | pending | permanent
+    first-seen: string,
+    is-new: bool,        // appeared after the baseline read at connect
+}
+
+export struct ModeRow {
+    mode: string,
+    name: string,
+    detail: string,
+    support: int,        // 0 not yet, 1 simulator only / partial, 2 supported
+}
+
+export struct ConsoleLine {
+    time: string,
+    request: string,
+    response: string,
+    ms: string,
+    ok: bool,
+}
+
+// One service / PID in the services guide, in the quick reference's format.
+export struct GuideEntry {
+    index: int,          // position in the guide, passed back to guide-read / guide-graph
+    code: string,        // "PID $05", "SID $09"
+    group: string,       // "SID $01 · Current data"
+    kind: string,        // Sensor | Function
+    name: string,
+    api: string,         // libOBD2 service name(s)
+    function: string,
+    why: string,
+    role: string,
+    values: string,
+    ideal: string,
+    meaning: string,
+    note: string,        // "On your M52TU", may be empty
+    map: image,
+    map-caption: string,
+    supported: bool,
+    support-note: string,
+    can-graph: bool,
+    value: string,       // last value read, "" before the first read
+    value-at: string,
+    value-failed: bool,  // the last read failed; value holds why
+    reading: bool,
+    graphing: bool,
+}
+
+// Workspaces, from the most condensed to the most detailed.
+export enum Workspace { gauges, normal, advanced }
+
+// Page ids
+//  0 connection   1 vehicle   2 live   3 bus monitor   4 ECU simulator   5 about
+//  6 dashboard    7 fault codes        8 modes & console                 9 settings
+// 10 services guide
+export global AppState {
+    // ---- Workspace & navigation ----------------------------------------
+    in-out property <Workspace> workspace: Workspace.normal;
+    in-out property <int> page: 0;
+    callback workspace-changed();
+
+    // Pages that only exist in the advanced workspace.
+    public pure function advanced-only(p: int) -> bool {
+        return p == 3 || p == 4 || p == 8;
+    }
+
+    public function select-workspace(w: Workspace) {
+        if (w == self.workspace) {
+            return;
+        }
+        if (w == Workspace.gauges) {
+            if (self.page != 9 && self.page != 5) {
+                self.page = 6;
+            }
+        } else if (self.page == 6) {
+            self.page = 2;
+        } else if (w == Workspace.normal && self.advanced-only(self.page)) {
+            self.page = 0;
+        }
+        self.workspace = w;
+        self.notices-open = false;
+        self.workspace-changed();
+    }
+
+    // Leaves settings/about and goes back to where the workspace starts.
+    public function go-home() {
+        self.page = self.workspace == Workspace.gauges ? 6 : 0;
+    }
+
+    // ---- Window --------------------------------------------------------
+    in property <bool> fullscreen: false;
+    in property <bool> maximized: false;
+    callback toggle-fullscreen();
+    callback toggle-maximize();
+    // The window has no system frame: the title bar and edges ask Rust to
+    // move or resize it. Direction: 0 n, 1 ne, 2 e, 3 se, 4 s, 5 sw, 6 w, 7 nw.
+    callback drag-window();
+    callback resize-window(int);
+    callback minimize();
+    callback quit();
+
+    // ---- Connection ----------------------------------------------------
+    in-out property <int> backend-index: 0;        // 0 virtual, 1 USB serial K-line, 2 libOBD2 adapter
+    in-out property <int> protocol-index: 0;       // 0 ISO 9141-2, 1 DS2
+    in-out property <int> port-index: 0;
+    in-out property <bool> echo: false;
+    in property <[string]> ports: [];
+    in property <[string]> protocols: ["OBD2 · ISO 9141-2", "BMW DS2"];
+    in property <string> state: "disconnected";    // disconnected | connecting | connected | failed
+    in property <string> state-detail: "";
+    in property <string> backend-label: "";
+    in property <bool> simulated: true;
+    in property <[LogLine]> log: [];
+    in property <string> port-note;
+    callback connect();
+    callback disconnect();
+    callback refresh-ports();
+    callback port-selected();
+    callback clear-log();
+
+    // ---- Vehicle -------------------------------------------------------
+    in property <string> vin: "";
+    in property <string> calid: "";
+    in property <bool> reading-info: false;
+    callback read-info();
+
+    // ---- Live data -----------------------------------------------------
+    in property <float> coolant: 0;
+    in property <bool> coolant-valid: false;
+    in property <string> coolant-min: "--";
+    in property <string> coolant-max: "--";
+    in property <string> coolant-avg: "--";
+    in property <string> coolant-rate: "--";
+    in property <string> spark-line: "";
+    in property <string> spark-area: "";
+    in property <string> spark-span: "";
+    in property <bool> live: false;
+    in property <string> live-rate: "";            // e.g. "3.9 req/s"
+    in-out property <int> live-period-index: 1;
+    callback toggle-live();
+    callback clear-history();
+
+    // ---- Fault codes ---------------------------------------------------
+    in property <[DtcRow]> dtcs: [];
+    in property <string> dtc-state: "off";          // off | watching | unavailable | offline
+    in property <string> dtc-detail: "";
+    in property <string> dtc-last-check: "";
+    in property <bool> dtc-reading: false;
+    in property <bool> dtc-supported: false;
+    callback read-dtcs();
+    callback clear-dtcs();
+
+    // ---- Services guide ----------------------------------------------
+    in property <[GuideEntry]> guide: [];           // after the filter
+    in-out property <int> guide-filter: 0;          // 0 all, 1 supported, 2 not supported
+    in property <int> guide-count-all: 0;
+    in property <int> guide-count-supported: 0;
+    in property <string> guide-graph-line: "";
+    in property <string> guide-graph-area: "";
+    in property <string> guide-graph-span: "";
+    in property <string> guide-graph-now: "--";
+    in property <string> guide-graph-min: "--";
+    in property <string> guide-graph-max: "--";
+    callback guide-filter-changed();
+    callback guide-read(int);
+    callback guide-graph(int);
+
+    // ---- Notifications -------------------------------------------------
+    in property <[Notice]> notices: [];
+    in property <[Notice]> popups: [];
+    in property <int> unread: 0;
+    in-out property <bool> notices-open: false;
+    callback toggle-notices();
+    callback dismiss-popup(int);
+    callback clear-notices();
+
+    // ---- Bus monitor ---------------------------------------------------
+    in property <[BusLine]> bus: [];
+    in property <int> bus-frames: 0;
+    in property <int> bus-errors: 0;
+    in-out property <bool> bus-paused: false;
+    callback clear-bus();
+
+    // ---- Modes & console (advanced) ------------------------------------
+    in property <[ModeRow]> modes: [];
+    in property <[string]> console-services: [];
+    in-out property <int> console-service-index: 0;
+    in property <[ConsoleLine]> console: [];
+    callback console-send();
+    callback console-clear();
+
+    // ---- Simulator -----------------------------------------------------
+    in-out property <float> sim-coolant: 20;
+    in-out property <bool> sim-warmup: true;
+    in-out property <bool> sim-online: true;
+    in-out property <float> fault-corrupt: 0;
+    in-out property <float> fault-drop: 0;
+    in-out property <float> fault-parity: 0;
+    in property <[string]> sim-dtc-presets: [];
+    in property <string> sim-dtcs: "";
+    callback sim-changed();
+    callback sim-add-dtc(string);
+    callback sim-clear-dtcs();
+
+    // ---- Settings (saved to disk) --------------------------------------
+    in-out property <int> set-startup-workspace: 3;  // 0 gauges, 1 normal, 2 advanced, 3 last used
+    in-out property <bool> set-auto-info: true;
+    in-out property <bool> set-gauges-autolive: true;
+    in-out property <bool> set-dtc-watch: true;
+    in-out property <int> set-dtc-period-index: 1;   // 5 s, 15 s, 30 s, 60 s
+    in-out property <bool> set-popups: true;
+    in-out property <bool> set-notify-cleared: true;
+    in-out property <int> set-bus-max-index: 1;      // 1000, 3000, 10000 frames
+    in property <string> settings-path: "";
+    callback settings-changed();
+    callback reset-settings();
+
+    out property <bool> connected: self.state == "connected";
+    out property <bool> busy: self.state == "connecting";
+}

@@ -1,0 +1,639 @@
+// Pages of the normal and advanced workspaces.
+import { Button, ComboBox, Switch, Slider, ListView, ScrollView, AboutSlint } from "std-widgets.slint";
+import { Theme, Card, Pill, PageHeader, ChoiceTile, Stat } from "theme.slint";
+import { Gauge, Sparkline } from "gauge.slint";
+import { AppState, Workspace } from "state.slint";
+import { StatePill } from "shell.slint";
+
+export component ConnectionPage inherits VerticalLayout {
+    spacing: Theme.gap;
+    PageHeader {
+        title: "Connection";
+        subtitle: "Pick how to reach the car. Every option runs the same diagnostics. The virtual line lets you try everything without hardware.";
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        ChoiceTile {
+            glyph: "◎";
+            title: "Virtual K-line";
+            text: "libOBD2's ECU simulator on an in-memory line. No hardware needed.";
+            selected: AppState.backend-index == 0;
+            enabled: !AppState.connected && !AppState.busy;
+            clicked => { AppState.backend-index = 0; }
+        }
+        ChoiceTile {
+            glyph: "⌁";
+            title: "USB serial K-line";
+            text: "KKL / K+DCAN cable (FTDI, CH340, CP210x). libOBD2 runs on this computer.";
+            selected: AppState.backend-index == 1;
+            enabled: !AppState.connected && !AppState.busy;
+            clicked => { AppState.backend-index = 1; AppState.refresh-ports(); }
+        }
+        ChoiceTile {
+            glyph: "▣";
+            title: "libOBD2 adapter";
+            text: "STM32 / ESP32 board running libOBD2, over USB or UART.";
+            selected: AppState.backend-index == 2;
+            enabled: !AppState.connected && !AppState.busy;
+            clicked => { AppState.backend-index = 2; AppState.refresh-ports(); }
+        }
+    }
+    HorizontalLayout {
+        spacing: Theme.gap;
+        Card {
+            title: "Settings";
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: "Protocol";
+                    width: 80px;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                }
+                ComboBox {
+                    model: AppState.protocols;
+                    current-index <=> AppState.protocol-index;
+                    enabled: !AppState.connected && !AppState.busy;
+                }
+            }
+            if AppState.backend-index != 0: HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: "Port";
+                    width: 80px;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                }
+                ComboBox {
+                    model: AppState.ports.length > 0 ? AppState.ports : ["no serial ports found"];
+                    current-index <=> AppState.port-index;
+                    enabled: AppState.ports.length > 0 && !AppState.connected && !AppState.busy;
+                    horizontal-stretch: 1;
+                    selected => { AppState.port-selected(); }
+                }
+                Button {
+                    text: "↻";
+                    width: 40px;
+                    clicked => { AppState.refresh-ports(); }
+                }
+            }
+            if AppState.backend-index != 0 && AppState.port-note != "": HorizontalLayout {
+                spacing: 10px;
+                Rectangle { width: 80px; }
+                Text {
+                    text: AppState.port-note;
+                    color: Theme.faint;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+            }
+            if AppState.backend-index == 0 && AppState.workspace == Workspace.advanced: HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: "Line echo";
+                    width: 80px;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                }
+                Switch {
+                    text: "Mirror sent bytes, like a real K-line";
+                    checked <=> AppState.echo;
+                    enabled: !AppState.connected && !AppState.busy;
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                padding-top: 6px;
+                Button {
+                    text: AppState.busy ? "Connecting…" : "Connect";
+                    primary: true;
+                    enabled: !AppState.connected && !AppState.busy && (AppState.backend-index == 0 || AppState.ports.length > 0);
+                    clicked => { AppState.connect(); }
+                }
+                Button {
+                    text: AppState.busy ? "Cancel" : "Disconnect";
+                    enabled: AppState.connected || AppState.busy;
+                    clicked => { AppState.disconnect(); }
+                }
+            }
+        }
+        Card {
+            title: "Status";
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                alignment: start;
+                StatePill { }
+            }
+            Text {
+                text: AppState.state-detail != "" ? AppState.state-detail : "Not connected.";
+                color: AppState.state == "failed" ? Theme.bad : Theme.muted;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            Text {
+                text: AppState.backend-index == 0 ? "5-baud init takes about 2.5 s, as on a real car."
+                    : AppState.backend-index == 1 ? "K-line at 10400 baud, 5-baud init by serial BREAK. The cable's echo is dropped automatically."
+                    : "The adapter must run the libOBD2 bridge firmware.";
+                color: Theme.faint;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+    }
+    Card {
+        title: "Session log";
+        vertical-stretch: 1;
+        ListView {
+            for line in AppState.log: HorizontalLayout {
+                spacing: 12px;
+                padding-top: 3px;
+                padding-bottom: 3px;
+                Text {
+                    text: line.time;
+                    color: Theme.faint;
+                    font-family: Theme.mono;
+                    font-size: 12px;
+                    width: 70px;
+                }
+                Text {
+                    text: line.text;
+                    color: line.level == 3 ? Theme.bad : line.level == 2 ? Theme.warn : line.level == 1 ? Theme.good : Theme.muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+component InfoField inherits Card {
+    in property <string> label;
+    in property <string> value;
+    in property <string> hint;
+    title: root.label;
+    subtitle: root.hint;
+    vertical-stretch: 0;
+    Rectangle {
+        height: 58px;
+        border-radius: Theme.radius-sm;
+        background: Theme.surface-2;
+        Text {
+            x: 16px;
+            text: root.value != "" ? root.value : "—";
+            color: root.value != "" ? Theme.text : Theme.faint;
+            font-family: Theme.mono;
+            font-size: 22px;
+            letter-spacing: 2px;
+            vertical-alignment: center;
+        }
+    }
+    Text {
+        text: root.value != "" ? root.value.character-count + " characters" : "Not read yet";
+        color: Theme.faint;
+        font-size: 11px;
+    }
+}
+
+export component VehiclePage inherits VerticalLayout {
+    spacing: Theme.gap;
+    HorizontalLayout {
+        PageHeader {
+            title: "Vehicle info";
+            subtitle: "Identification read with OBD2 mode $09.";
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                horizontal-stretch: 0;
+                text: AppState.reading-info ? "Reading…" : "Read vehicle info";
+                primary: true;
+                enabled: AppState.connected && !AppState.reading-info;
+                clicked => { AppState.read-info(); }
+            }
+        }
+    }
+    if !AppState.connected: Card {
+        Text {
+            text: "Connect first. Vehicle info needs an open session.";
+            color: Theme.muted;
+        }
+    }
+    InfoField {
+        label: "VIN";
+        hint: "Vehicle identification number, mode $09 PID $02";
+        value: AppState.vin;
+    }
+    InfoField {
+        label: "Calibration ID";
+        hint: "ECU software calibration, mode $09 PID $04";
+        value: AppState.calid;
+    }
+    Rectangle { }
+}
+
+export component LivePage inherits VerticalLayout {
+    spacing: Theme.gap;
+    HorizontalLayout {
+        spacing: 10px;
+        PageHeader {
+            title: "Live data";
+            subtitle: "Mode $01 values polled from the ECU.";
+        }
+        VerticalLayout {
+            alignment: center;
+            ComboBox {
+                width: 120px;
+                model: ["250 ms", "500 ms", "1 s", "2 s"];
+                current-index <=> AppState.live-period-index;
+                enabled: !AppState.live;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                horizontal-stretch: 0;
+                text: AppState.live ? "■  Stop" : "▶  Start";
+                primary: !AppState.live;
+                enabled: AppState.connected;
+                clicked => { AppState.toggle-live(); }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: Theme.gap;
+        Card {
+            title: "Engine coolant";
+            subtitle: "PID $05";
+            width: 340px;
+            Gauge {
+                height: 280px;
+                value: AppState.coolant;
+                active: AppState.coolant-valid;
+                label: AppState.live ? "LIVE" : "PAUSED";
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Stat {
+                    label: "MIN";
+                    value: AppState.coolant-min;
+                }
+                Stat {
+                    label: "MAX";
+                    value: AppState.coolant-max;
+                }
+                Stat {
+                    label: "AVG";
+                    value: AppState.coolant-avg;
+                }
+            }
+        }
+        Card {
+            title: "History";
+            subtitle: "Rate " + AppState.coolant-rate;
+            horizontal-stretch: 1;
+            Sparkline {
+                vertical-stretch: 1;
+                min-height: 220px;
+                line-path: AppState.spark-line;
+                area-path: AppState.spark-area;
+                tone: Theme.good;
+            }
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: AppState.spark-span;
+                    color: Theme.faint;
+                    font-size: 11px;
+                }
+                Button {
+                    text: "Clear";
+                    clicked => { AppState.clear-history(); }
+                }
+                Text {
+                    text: "now";
+                    color: Theme.faint;
+                    font-size: 11px;
+                }
+            }
+        }
+    }
+    Card {
+        Text {
+            text: "More PIDs show up here as libOBD2 adds them (RPM, speed, MAF, O2…). The Gauges workspace shows them all on one screen.";
+            color: Theme.faint;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+    Rectangle { }
+}
+
+export component BusPage inherits VerticalLayout {
+    spacing: Theme.gap;
+    HorizontalLayout {
+        spacing: 10px;
+        PageHeader {
+            title: "Bus monitor";
+            subtitle: "Every byte on the line, grouped into frames and decoded.";
+        }
+        VerticalLayout {
+            alignment: center;
+            Switch {
+                horizontal-stretch: 0;
+                text: "Pause";
+                checked <=> AppState.bus-paused;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                horizontal-stretch: 0;
+                text: "Clear";
+                clicked => { AppState.clear-bus(); }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+        Pill {
+            text: AppState.bus-frames + " frames";
+            tone: Theme.accent;
+        }
+        Pill {
+            text: AppState.bus-errors + " errors";
+            tone: AppState.bus-errors > 0 ? Theme.bad : Theme.faint;
+        }
+        Pill {
+            text: "TX tester → ECU";
+            tone: Theme.tx;
+        }
+        Pill {
+            text: "RX ECU → tester";
+            tone: Theme.rx;
+        }
+    }
+    Card {
+        vertical-stretch: 1;
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: "TIME";
+                width: 84px;
+                color: Theme.faint;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            Text {
+                text: "DIR";
+                width: 36px;
+                color: Theme.faint;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            Text {
+                text: "BYTES";
+                width: 330px;
+                color: Theme.faint;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            Text {
+                text: "DECODED";
+                color: Theme.faint;
+                font-size: 11px;
+                font-weight: 600;
+            }
+        }
+        ListView {
+            for line[i] in AppState.bus: Rectangle {
+                height: 26px;
+                background: mod(i, 2) == 0 ? transparent : Theme.surface-2.with-alpha(0.5);
+                border-radius: 4px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text {
+                        text: line.time;
+                        width: 84px;
+                        color: Theme.faint;
+                        font-family: Theme.mono;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: line.dir;
+                        width: 36px;
+                        color: line.dir == "TX" ? Theme.tx : line.dir == "RX" ? Theme.rx : Theme.warn;
+                        font-family: Theme.mono;
+                        font-size: 12px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: line.hex;
+                        width: 330px;
+                        color: Theme.text;
+                        font-family: Theme.mono;
+                        font-size: 12px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: line.note;
+                        color: line.ok ? Theme.muted : Theme.bad;
+                        font-size: 12px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+component SliderRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value-text;
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <bool> enabled: true;
+    in-out property <float> value;
+    callback changed();
+    spacing: 12px;
+    Text {
+        text: root.label;
+        width: 150px;
+        color: Theme.muted;
+        vertical-alignment: center;
+    }
+    Slider {
+        horizontal-stretch: 1;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        value <=> root.value;
+        enabled: root.enabled;
+        changed => { root.changed(); }
+    }
+    Text {
+        text: root.value-text;
+        width: 70px;
+        color: Theme.text;
+        font-family: Theme.mono;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+export component SimPage inherits VerticalLayout {
+    spacing: Theme.gap;
+    PageHeader {
+        title: "ECU simulator";
+        subtitle: "libOBD2's ECU simulator, running on the far end of the virtual K-line. Change what it reports, or break the line on purpose to see how diagnostics cope.";
+    }
+    HorizontalLayout {
+        spacing: Theme.gap;
+        Card {
+            title: "Engine";
+            horizontal-stretch: 1;
+            Switch {
+                text: "Cold-start warm-up (to ~90 °C, with sensor noise)";
+                checked <=> AppState.sim-warmup;
+                toggled => { AppState.sim-changed(); }
+            }
+            SliderRow {
+                label: AppState.sim-warmup ? "Ambient temperature" : "Coolant temperature";
+                minimum: -40;
+                maximum: 130;
+                value <=> AppState.sim-coolant;
+                value-text: round(AppState.sim-coolant) + " °C";
+                changed => { AppState.sim-changed(); }
+            }
+            Switch {
+                text: "ECU online (off: stops answering)";
+                checked <=> AppState.sim-online;
+                toggled => { AppState.sim-changed(); }
+            }
+        }
+        Card {
+            title: "Line faults";
+            subtitle: "Applied to bytes going to the tester.";
+            horizontal-stretch: 1;
+            SliderRow {
+                label: "Corrupt a bit";
+                minimum: 0;
+                maximum: 20;
+                value <=> AppState.fault-corrupt;
+                value-text: round(AppState.fault-corrupt * 10) / 10 + " %";
+                changed => { AppState.sim-changed(); }
+            }
+            SliderRow {
+                label: "Drop byte";
+                minimum: 0;
+                maximum: 20;
+                value <=> AppState.fault-drop;
+                value-text: round(AppState.fault-drop * 10) / 10 + " %";
+                changed => { AppState.sim-changed(); }
+            }
+            SliderRow {
+                label: "Parity error";
+                minimum: 0;
+                maximum: 20;
+                value <=> AppState.fault-parity;
+                value-text: round(AppState.fault-parity * 10) / 10 + " %";
+                changed => { AppState.sim-changed(); }
+            }
+            Button {
+                text: "Clear faults";
+                clicked => {
+                    AppState.fault-corrupt = 0;
+                    AppState.fault-drop = 0;
+                    AppState.fault-parity = 0;
+                    AppState.sim-changed();
+                }
+            }
+        }
+    }
+    Card {
+        title: "Fault memory";
+        subtitle: "Store a trouble code in the simulated ECU and watch the app notice it. Coolant above 115 °C stores P0217 by itself.";
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            for code in AppState.sim-dtc-presets: Button {
+                text: "+ " + code;
+                clicked => { AppState.sim-add-dtc(code); }
+            }
+            Button {
+                text: "Clear memory";
+                clicked => { AppState.sim-clear-dtcs(); }
+            }
+        }
+        Text {
+            text: AppState.sim-dtcs != "" ? "Stored now: " + AppState.sim-dtcs : "No codes stored.";
+            color: AppState.sim-dtcs != "" ? Theme.warn : Theme.faint;
+            font-size: 12px;
+            font-family: Theme.mono;
+        }
+    }
+    Rectangle { }
+}
+
+export component AboutPage inherits VerticalLayout {
+    spacing: Theme.gap;
+    PageHeader {
+        title: "About";
+        subtitle: "easy diagnostics: a modern front end for libOBD2.";
+    }
+    Card {
+        Text {
+            text: "OBD2 (ISO 9141-2) runs today. BMW DS2, real-ECU fault codes and more PIDs are on the way. The same UI works with the virtual line, a USB K-line cable, or a libOBD2 adapter board.";
+            color: Theme.muted;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "libOBD2 · MIT licensed · github.com/AndreiSaldorfean/libOBD2";
+            color: Theme.faint;
+            font-size: 12px;
+        }
+    }
+    Card {
+        title: "Workspaces & shortcuts";
+        HorizontalLayout {
+            spacing: 32px;
+            alignment: start;
+            VerticalLayout {
+                spacing: 6px;
+                for row in [
+                    ["Ctrl+1", "Gauges: every live value on one screen"],
+                    ["Ctrl+2", "Normal: connection, vehicle, live data, fault codes"],
+                    ["Ctrl+3", "Advanced: adds modes, console, bus monitor, simulator"],
+                ]: HorizontalLayout {
+                    spacing: 12px;
+                    Text { text: row[0]; width: 60px; color: Theme.accent; font-family: Theme.mono; font-size: 12px; }
+                    Text { text: row[1]; color: Theme.muted; font-size: 12px; }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                for row in [
+                    ["Ctrl+K", "Connect"],
+                    ["Ctrl+Shift+K", "Disconnect"],
+                    ["Ctrl+,", "Settings"],
+                    ["F11", "Full screen"],
+                ]: HorizontalLayout {
+                    spacing: 12px;
+                    Text { text: row[0]; width: 96px; color: Theme.accent; font-family: Theme.mono; font-size: 12px; }
+                    Text { text: row[1]; color: Theme.muted; font-size: 12px; }
+                }
+            }
+        }
+    }
+    Card {
+        title: "Built with Slint";
+        AboutSlint { }
+    }
+    Rectangle { }
+}

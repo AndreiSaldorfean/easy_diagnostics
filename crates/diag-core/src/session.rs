@@ -2,6 +2,7 @@
 //! [`Event`]s; it never blocks on the car.
 
 use crate::backend::{self, BackendConfig, Capabilities, ConnectInfo, DiagBackend, Protocol, Service, Value};
+use crate::dtc::{Dtc, DtcWatch};
 use crate::line::TapEvent;
 use crate::sim::SimControls;
 use crate::{DiagError, Result};
@@ -20,6 +21,13 @@ pub enum Command {
     StartLive { services: Vec<Service>, period: Duration },
     StopLive,
     Ds2Raw { addr: u8, payload: Vec<u8> },
+    /// Read the fault memory now.
+    ReadDtcs,
+    /// Clear the fault memory, then read it back.
+    ClearDtcs,
+    /// Watch the fault memory: read it on connect (the baseline), then every
+    /// `period`, and report what changed. `None` switches the watch off.
+    WatchDtcs(Option<Duration>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +47,11 @@ pub enum Event {
     Frame(TapEvent),
     /// Live polling switched on or off.
     Live(bool),
+    /// The fault memory as just read. `baseline` is the first read after
+    /// connecting; `new` and `cleared` are relative to the previous read.
+    Dtcs { list: Vec<Dtc>, new: Vec<Dtc>, cleared: Vec<Dtc>, baseline: bool, at: Duration },
+    /// This backend cannot read the fault memory; the watch is off for this connection.
+    DtcsUnavailable(String),
 }
 
 pub struct Session {
@@ -115,11 +128,31 @@ struct Worker {
     connected: bool,
     live: Option<(Vec<Service>, Duration)>,
     next_poll: Instant,
+    dtc_watch: DtcWatch,
+    dtc_period: Option<Duration>,
+    /// False once the backend said it can't read DTCs, until the next connect.
+    dtc_supported: bool,
+    next_dtc: Instant,
 }
+
+/// Fault-memory check period until the UI says otherwise.
+pub const DEFAULT_DTC_PERIOD: Duration = Duration::from_secs(15);
+const DTC_CONTEXT: &str = "Fault codes";
 
 impl Worker {
     fn new(backend: Box<dyn DiagBackend>, events: Sender<Event>) -> Self {
-        Worker { backend, events, epoch: Instant::now(), connected: false, live: None, next_poll: Instant::now() }
+        Worker {
+            backend,
+            events,
+            epoch: Instant::now(),
+            connected: false,
+            live: None,
+            next_poll: Instant::now(),
+            dtc_watch: DtcWatch::default(),
+            dtc_period: Some(DEFAULT_DTC_PERIOD),
+            dtc_supported: true,
+            next_dtc: Instant::now(),
+        }
     }
 
     fn emit(&self, e: Event) {
@@ -128,19 +161,58 @@ impl Worker {
 
     fn run(mut self, cmds: Receiver<Command>) {
         loop {
-            let polling = self.connected && self.live.is_some();
-            let cmd = if polling {
-                cmds.recv_timeout(self.next_poll.saturating_duration_since(Instant::now()))
-            } else {
-                cmds.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            let cmd = match self.next_deadline() {
+                Some(at) => cmds.recv_timeout(at.saturating_duration_since(Instant::now())),
+                None => cmds.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match cmd {
                 Ok(c) => self.handle(c),
-                Err(RecvTimeoutError::Timeout) => self.poll_live(),
+                Err(RecvTimeoutError::Timeout) => {
+                    let now = Instant::now();
+                    if self.live.is_some() && now >= self.next_poll {
+                        self.poll_live();
+                    }
+                    if self.watching() && Instant::now() >= self.next_dtc {
+                        self.read_dtcs();
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
         let _ = self.backend.disconnect();
+    }
+
+    fn watching(&self) -> bool {
+        self.connected && self.dtc_supported && self.dtc_period.is_some()
+    }
+
+    /// When the worker has to wake up on its own: next live poll or DTC check.
+    fn next_deadline(&self) -> Option<Instant> {
+        let live = (self.connected && self.live.is_some()).then_some(self.next_poll);
+        let dtc = self.watching().then_some(self.next_dtc);
+        match (live, dtc) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Reads the fault memory and reports it with what changed.
+    fn read_dtcs(&mut self) {
+        self.next_dtc = Instant::now() + self.dtc_period.unwrap_or(DEFAULT_DTC_PERIOD);
+        match self.backend.read_dtcs() {
+            Ok(list) => {
+                let baseline = !self.dtc_watch.has_baseline();
+                let diff = self.dtc_watch.update(&list);
+                self.emit(Event::Dtcs { list, new: diff.new, cleared: diff.cleared, baseline, at: self.epoch.elapsed() });
+            }
+            Err(DiagError::Unsupported(why)) => {
+                self.dtc_supported = false;
+                self.emit(Event::DtcsUnavailable(why));
+            }
+            Err(DiagError::Cancelled) => {}
+            Err(DiagError::Io(msg)) => self.lost(DTC_CONTEXT, msg),
+            Err(error) => self.emit(Event::Error { context: DTC_CONTEXT.into(), error }),
+        }
     }
 
     fn handle(&mut self, cmd: Command) {
@@ -151,7 +223,12 @@ impl Worker {
                 match self.backend.connect(p) {
                     Ok(info) => {
                         self.connected = true;
+                        self.dtc_watch.reset();
+                        self.dtc_supported = true;
                         self.emit(Event::State(ConnState::Connected(info)));
+                        if self.dtc_period.is_some() {
+                            self.read_dtcs(); // the baseline
+                        }
                     }
                     Err(e) => {
                         self.connected = false;
@@ -178,6 +255,25 @@ impl Worker {
                 self.live = None;
                 self.emit(Event::Live(false));
             }
+            Command::ReadDtcs => {
+                if self.connected {
+                    self.dtc_supported = true; // a manual read retries
+                    self.read_dtcs();
+                }
+            }
+            Command::ClearDtcs => match self.backend.clear_dtcs() {
+                Ok(()) => self.read_dtcs(),
+                Err(DiagError::Unsupported(why)) => self.emit(Event::DtcsUnavailable(why)),
+                Err(DiagError::Cancelled) => {}
+                Err(error) => self.emit(Event::Error { context: "Clear fault codes".into(), error }),
+            },
+            Command::WatchDtcs(period) => {
+                self.dtc_period = period;
+                self.next_dtc = Instant::now() + period.unwrap_or(DEFAULT_DTC_PERIOD);
+                if period.is_some() && self.connected && !self.dtc_watch.has_baseline() {
+                    self.read_dtcs();
+                }
+            }
             Command::Ds2Raw { addr, payload } => match self.backend.ds2_raw(addr, &payload) {
                 Ok(response) => self.emit(Event::Ds2Response { request: payload, response }),
                 Err(error) => self.emit(Event::Error { context: "DS2 request".into(), error }),
@@ -189,20 +285,20 @@ impl Worker {
         match self.backend.request(service) {
             Ok(value) => self.emit(Event::Value { service, value, at: self.epoch.elapsed() }),
             Err(DiagError::Cancelled) => {}
-            Err(DiagError::Io(msg)) => self.lost(service, msg),
+            Err(DiagError::Io(msg)) => self.lost(service.label(), msg),
             Err(error) => self.emit(Event::Error { context: service.label().into(), error }),
         }
     }
 
     /// The port itself failed (cable unplugged, adapter reset): the
     /// connection is gone, so stop polling and say why.
-    fn lost(&mut self, service: Service, msg: String) {
+    fn lost(&mut self, context: &str, msg: String) {
         self.connected = false;
         if self.live.take().is_some() {
             self.emit(Event::Live(false));
         }
         let _ = self.backend.disconnect();
-        self.emit(Event::Error { context: service.label().into(), error: DiagError::Io(msg.clone()) });
+        self.emit(Event::Error { context: context.into(), error: DiagError::Io(msg.clone()) });
         self.emit(Event::State(ConnState::Failed(format!("connection lost: {msg}"))));
     }
 

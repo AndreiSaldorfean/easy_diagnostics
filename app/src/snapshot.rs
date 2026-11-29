@@ -1,7 +1,8 @@
 //! Scripted UI tour for screenshots and smoke testing (dev only).
-//! Connects to the virtual ECU, visits every page, writes `<dir>/<n>-<page>.ppm`.
+//! Connects to the virtual ECU, walks through every workspace and page,
+//! stores a fault code in the simulator, writes `<dir>/<n>-<page>.ppm`.
 
-use crate::{AppState, AppWindow};
+use crate::{AppState, AppWindow, Workspace};
 use slint::{ComponentHandle, Timer, TimerMode};
 use std::io::Write;
 use std::path::PathBuf;
@@ -17,33 +18,60 @@ enum Step {
 pub fn start_tour(ui: &AppWindow, dir: PathBuf) -> Timer {
     let _ = std::fs::create_dir_all(&dir);
     let script: Vec<(f64, Step)> = vec![
-        (0.5, Step::Shot("connection-idle")),
+        // Check the fault memory every 5 s so the tour sees a new code quickly.
+        (0.2, Step::Ui(|s| {
+            s.set_set_dtc_period_index(0);
+            s.invoke_settings_changed();
+        })),
+        (0.5, Step::Shot("normal-connection-idle")),
         (0.6, Step::Ui(|s| s.invoke_connect())),
-        (1.2, Step::Shot("connection-connecting")),
-        (5.0, Step::Ui(|s| s.set_page(1))),
-        (5.3, Step::Shot("vehicle")),
-        (5.4, Step::Ui(|s| {
-            s.set_live_period_index(0);
+        (1.2, Step::Shot("normal-connecting")),
+        (4.5, Step::Ui(|s| s.invoke_select_workspace(Workspace::Gauges))),
+        (11.0, Step::Shot("gauges")),
+        (11.1, Step::Ui(|s| s.invoke_sim_add_dtc("P0420".into()))),
+        (17.5, Step::Shot("gauges-new-fault-code")),
+        (17.6, Step::Ui(|s| {
+            s.invoke_select_workspace(Workspace::Normal);
+            s.set_page(7);
+        })),
+        (18.0, Step::Shot("normal-fault-codes")),
+        (18.1, Step::Ui(|s| s.invoke_toggle_notices())),
+        (18.5, Step::Shot("notifications")),
+        (18.6, Step::Ui(|s| {
+            s.invoke_toggle_notices();
             s.set_page(2);
-            s.invoke_toggle_live();
         })),
-        (14.0, Step::Shot("live")),
-        (14.1, Step::Ui(|s| s.set_page(3))),
-        (14.4, Step::Shot("bus")),
-        (14.5, Step::Ui(|s| s.set_page(4))),
-        (14.8, Step::Shot("simulator")),
-        (14.9, Step::Ui(|s| s.set_page(0))),
-        (15.2, Step::Shot("connection-connected")),
-        (15.3, Step::Ui(|s| s.set_page(5))),
-        (15.6, Step::Shot("about")),
-        (15.7, Step::Ui(|s| s.invoke_disconnect())),
-        (16.5, Step::Ui(|s| {
-            s.set_page(0);
-            s.set_backend_index(1);
-            s.invoke_refresh_ports();
+        (19.0, Step::Shot("normal-live")),
+        (19.1, Step::Ui(|s| {
+            s.invoke_select_workspace(Workspace::Advanced);
+            s.set_page(8);
+            s.set_console_service_index(0);
+            s.invoke_console_send();
         })),
-        (17.0, Step::Shot("connection-usb-serial")),
-        (17.2, Step::Quit),
+        (21.5, Step::Shot("advanced-modes-console")),
+        (21.6, Step::Ui(|s| s.set_page(3))),
+        (22.0, Step::Shot("advanced-bus")),
+        (22.1, Step::Ui(|s| s.set_page(4))),
+        (22.5, Step::Shot("advanced-simulator")),
+        (22.6, Step::Ui(|s| s.set_page(9))),
+        (23.0, Step::Shot("settings")),
+        (23.1, Step::Ui(|s| s.set_page(5))),
+        (23.5, Step::Shot("about")),
+        // Services guide: read the coolant and the vehicle info, graph the coolant.
+        (23.6, Step::Ui(|s| s.set_page(10))),
+        (24.0, Step::Shot("guide-open")),
+        (24.1, Step::Ui(|s| {
+            s.invoke_guide_read(0);
+            s.invoke_guide_read(4);
+            s.invoke_guide_graph(0);
+        })),
+        (29.0, Step::Shot("guide")),
+        (29.1, Step::Ui(|s| {
+            s.set_guide_filter(2);
+            s.invoke_guide_filter_changed();
+        })),
+        (29.5, Step::Shot("guide-not-supported")),
+        (29.7, Step::Quit),
     ];
     let weak = ui.as_weak();
     let start = std::time::Instant::now();

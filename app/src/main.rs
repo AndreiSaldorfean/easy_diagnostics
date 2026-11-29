@@ -2,71 +2,197 @@
 //! `diag_core::Session`, so this file never knows which port is in use.
 
 mod bus;
+mod guide;
 mod history;
+mod notify;
+mod settings;
 mod snapshot;
 
-use diag_core::backend::{BackendConfig, Protocol, Service, Value};
+use diag_core::backend::{BackendConfig, Capabilities, Protocol, Service, Value};
 use diag_core::line::serial_kline::{list_ports, PortInfo};
 use diag_core::line::virtual_duplex::Faults;
 use diag_core::session::Command;
-use diag_core::{ConnState, Event, Session};
-use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use diag_core::sim::SIM_DTC_PRESETS;
+use diag_core::{ConnState, DiagError, Dtc, DtcStatus, Event, Session};
+use notify::{clock, Level, Notices};
+use settings::Settings;
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 slint::include_modules!();
 
-const BUS_MAX: usize = 3000;
 const LOG_MAX: usize = 400;
+const CONSOLE_MAX: usize = 200;
 const EVENTS_PER_TICK: usize = 4000;
 const LIVE_PERIODS_MS: [u64; 4] = [250, 500, 1000, 2000];
 const ADAPTER_BAUD: u32 = 115_200;
 const KLINE_BAUD: u32 = 10_400;
 /// How often the port list is rescanned while a serial backend is picked (USB hotplug).
 const PORT_SCAN_EVERY: Duration = Duration::from_millis(1500);
+/// Console entry for reading the fault memory, after the `Service`s.
+const CONSOLE_DTCS: &str = "Fault codes ($03 / $07)";
+
+fn workspace_from(i: i32) -> Workspace {
+    match i {
+        0 => Workspace::Gauges,
+        2 => Workspace::Advanced,
+        _ => Workspace::Normal,
+    }
+}
+
+fn workspace_index(w: Workspace) -> i32 {
+    match w {
+        Workspace::Gauges => 0,
+        Workspace::Normal => 1,
+        Workspace::Advanced => 2,
+    }
+}
+
+/// The OBD2 request bytes behind a service, for the console.
+fn obd_request(s: Service) -> &'static str {
+    match s {
+        Service::Vin => "$09 $02",
+        Service::CalId => "$09 $04",
+        Service::CoolantTemp => "$01 $05",
+    }
+}
+
+/// What the guide knows about one entry on this connection.
+#[derive(Default)]
+struct GuideRuntime {
+    /// Last value of each of the entry's services.
+    values: Vec<(Service, String)>,
+    value_at: String,
+    /// The last read failed, with why.
+    failed: Option<String>,
+    /// Services still to answer the read in progress.
+    pending: usize,
+    /// The ECU refused one of the entry's requests on this connection.
+    refused: bool,
+}
+
+/// What the console is waiting for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ConsoleReq {
+    Service(Service),
+    Dtcs,
+}
 
 struct Controller {
     ui: slint::Weak<AppWindow>,
+    settings: Settings,
     session: Option<Session>,
     session_cfg: Option<BackendConfig>,
+    caps: Option<Capabilities>,
+    connected: bool,
     ports: Vec<PortInfo>,
     last_port_scan: Instant,
     bus: Rc<VecModel<BusLine>>,
     log: Rc<VecModel<LogLine>>,
+    notices: Notices,
     assembler: bus::Assembler,
     /// Wall-clock instant of line time zero, learned from the first tapped byte.
     line_epoch: Option<Instant>,
     coolant: history::History,
+    /// Arrival times of live values, for the poll rate.
+    live_arrivals: VecDeque<Instant>,
     started: Instant,
     bus_frames: i32,
     bus_errors: i32,
     reading_info: usize,
+    // Fault memory
+    dtcs: Rc<VecModel<DtcRow>>,
+    dtc_first_seen: BTreeMap<String, String>,
+    dtc_new: BTreeSet<String>,
+    dtc_unavailable_noted: bool,
+    // Console
+    console: Rc<VecModel<ConsoleLine>>,
+    console_pending: VecDeque<(ConsoleReq, Instant)>,
+    sim_dtcs_text: String,
+    // Live polling: the Live page and the guide's graph share the session's poll loop.
+    live_page: bool,
+    // Services guide
+    guide: Rc<VecModel<GuideEntry>>,
+    guide_maps: Vec<Image>,
+    guide_rt: Vec<GuideRuntime>,
+    /// The entry being graphed, and its history.
+    graph: Option<usize>,
+    graph_hist: history::History,
 }
 
 impl Controller {
     fn new(ui: &AppWindow) -> Self {
         let bus = Rc::new(VecModel::default());
         let log = Rc::new(VecModel::default());
+        let dtcs = Rc::new(VecModel::default());
+        let console = Rc::new(VecModel::default());
+        let guide = Rc::new(VecModel::default());
+        let notices = Notices::new();
+        let settings = Settings::load();
         let s = ui.global::<AppState>();
         s.set_bus(ModelRc::from(bus.clone()));
         s.set_log(ModelRc::from(log.clone()));
+        s.set_dtcs(ModelRc::from(dtcs.clone()));
+        s.set_console(ModelRc::from(console.clone()));
+        s.set_guide(ModelRc::from(guide.clone()));
+        s.set_notices(notices.all_model());
+        s.set_popups(notices.popups_model());
+        s.set_settings_path(Settings::path().display().to_string().into());
+        let mut services: Vec<SharedString> = Service::ALL.iter().map(|s| s.label().into()).collect();
+        services.push(CONSOLE_DTCS.into());
+        s.set_console_services(ModelRc::new(VecModel::from(services)));
+        let presets: Vec<SharedString> = SIM_DTC_PRESETS.iter().map(|c| (*c).into()).collect();
+        s.set_sim_dtc_presets(ModelRc::new(VecModel::from(presets)));
+
+        // Restore the workspace and connection choices.
+        let ws = workspace_from(settings.initial_workspace());
+        s.set_workspace(ws);
+        s.set_page(if ws == Workspace::Gauges { 6 } else { 0 });
+        s.set_backend_index(settings.backend_index);
+        s.set_live_period_index(settings.live_period_index);
+        drop(s);
+
         let mut c = Controller {
             ui: ui.as_weak(),
+            settings,
             session: None,
             session_cfg: None,
+            caps: None,
+            connected: false,
             ports: Vec::new(),
             last_port_scan: Instant::now(),
             bus,
             log,
+            notices,
             assembler: bus::Assembler::default(),
             line_epoch: None,
             coolant: history::History::new(120.0),
+            live_arrivals: VecDeque::new(),
             started: Instant::now(),
             bus_frames: 0,
             bus_errors: 0,
             reading_info: 0,
+            dtcs,
+            dtc_first_seen: BTreeMap::new(),
+            dtc_new: BTreeSet::new(),
+            dtc_unavailable_noted: false,
+            console,
+            console_pending: VecDeque::new(),
+            sim_dtcs_text: String::new(),
+            live_page: false,
+            guide,
+            guide_maps: guide::ENTRIES.iter().map(|e| guide::image(e.map)).collect(),
+            guide_rt: guide::ENTRIES.iter().map(|_| GuideRuntime::default()).collect(),
+            graph: None,
+            graph_hist: history::History::new(120.0),
         };
+        c.settings_to_ui();
+        c.set_dtc_state();
+        c.build_modes();
+        c.build_guide();
         c.refresh_ports();
         c.info("Ready. Pick a connection and press Connect.");
         c
@@ -78,7 +204,7 @@ impl Controller {
         }
     }
 
-    // ---- log -------------------------------------------------------------
+    // ---- log & notifications -------------------------------------------------
 
     fn push_log(&self, level: i32, text: impl Into<String>) {
         let t = self.started.elapsed().as_secs();
@@ -102,12 +228,194 @@ impl Controller {
     fn error(&self, t: impl Into<String>) {
         self.push_log(3, t);
     }
-    fn toast(&self, t: impl Into<String>) {
-        let t: String = t.into();
-        self.with_state(|s| s.set_toast(t.into()));
+
+    /// Bell + (if enabled) pop-up.
+    fn notify(&mut self, level: Level, title: &str, body: &str) {
+        let popup = self.settings.popups;
+        self.notify_with(level, title, body, popup);
     }
 
-    // ---- UI callbacks ------------------------------------------------------
+    fn notify_with(&mut self, level: Level, title: &str, body: &str, popup: bool) {
+        let open = self.ui.upgrade().is_some_and(|ui| ui.global::<AppState>().get_notices_open());
+        self.notices.push(level, title, body, &clock(), popup && !open);
+        if open {
+            self.notices.mark_all_read();
+        }
+        let unread = self.notices.unread();
+        self.with_state(|s| s.set_unread(unread));
+    }
+
+    fn toggle_notices(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let s = ui.global::<AppState>();
+        let open = !s.get_notices_open();
+        s.set_notices_open(open);
+        if open {
+            self.notices.mark_all_read();
+            s.set_unread(0);
+        }
+    }
+
+    fn dismiss_popup(&mut self, id: i32) {
+        self.notices.dismiss(id);
+    }
+
+    fn clear_notices(&mut self) {
+        self.notices.clear();
+        self.with_state(|s| s.set_unread(0));
+    }
+
+    fn clear_log(&mut self) {
+        self.log.set_vec(Vec::new());
+    }
+
+    // ---- settings ------------------------------------------------------------
+
+    fn settings_to_ui(&self) {
+        let st = &self.settings;
+        self.with_state(|s| {
+            s.set_set_startup_workspace(st.startup_workspace);
+            s.set_set_auto_info(st.auto_info);
+            s.set_set_gauges_autolive(st.gauges_autolive);
+            s.set_set_dtc_watch(st.dtc_watch);
+            s.set_set_dtc_period_index(st.dtc_period_index);
+            s.set_set_popups(st.popups);
+            s.set_set_notify_cleared(st.notify_cleared);
+            s.set_set_bus_max_index(st.bus_max_index);
+        });
+    }
+
+    fn settings_from_ui(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let s = ui.global::<AppState>();
+        let st = &mut self.settings;
+        st.startup_workspace = s.get_set_startup_workspace();
+        st.auto_info = s.get_set_auto_info();
+        st.gauges_autolive = s.get_set_gauges_autolive();
+        st.dtc_watch = s.get_set_dtc_watch();
+        st.dtc_period_index = s.get_set_dtc_period_index();
+        st.popups = s.get_set_popups();
+        st.notify_cleared = s.get_set_notify_cleared();
+        st.bus_max_index = s.get_set_bus_max_index();
+        st.last_workspace = workspace_index(s.get_workspace());
+        st.backend_index = s.get_backend_index();
+        st.live_period_index = s.get_live_period_index();
+    }
+
+    fn save_settings(&mut self) {
+        self.settings_from_ui();
+        if let Err(e) = self.settings.save() {
+            self.warn(format!("Could not save settings to {}: {e}", Settings::path().display()));
+        }
+    }
+
+    fn settings_changed(&mut self) {
+        let watch_before = self.settings.dtc_period();
+        self.save_settings();
+        if self.settings.dtc_period() != watch_before {
+            self.apply_dtc_watch();
+        }
+        let max = self.settings.bus_max();
+        while self.bus.row_count() > max {
+            self.bus.remove(self.bus.row_count() - 1);
+        }
+    }
+
+    fn reset_settings(&mut self) {
+        let keep_ws = self.settings.last_workspace;
+        self.settings = Settings { last_workspace: keep_ws, ..Settings::default() };
+        self.settings_to_ui();
+        self.settings_changed();
+        self.info("Settings reset to defaults");
+    }
+
+    /// Tells the session how often to check the fault memory.
+    fn apply_dtc_watch(&mut self) {
+        if let Some(s) = &self.session {
+            s.send(Command::WatchDtcs(self.settings.dtc_period()));
+        }
+        self.set_dtc_state();
+    }
+
+    fn workspace_changed(&mut self) {
+        self.save_settings();
+        let gauges = self.ui.upgrade().is_some_and(|ui| ui.global::<AppState>().get_workspace() == Workspace::Gauges);
+        if gauges {
+            self.maybe_autolive();
+        }
+    }
+
+    /// In Gauges, live data starts by itself once connected.
+    fn maybe_autolive(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let s = ui.global::<AppState>();
+        if self.connected && self.settings.gauges_autolive && s.get_workspace() == Workspace::Gauges && !s.get_live() {
+            drop(s);
+            self.toggle_live();
+        }
+    }
+
+    // ---- window ----------------------------------------------------------------
+
+    fn toggle_fullscreen(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let fs = !ui.global::<AppState>().get_fullscreen();
+        ui.window().set_fullscreen(fs);
+        ui.global::<AppState>().set_fullscreen(fs);
+    }
+
+    fn toggle_maximize(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let max = !ui.window().is_maximized();
+        ui.window().set_maximized(max);
+        ui.global::<AppState>().set_maximized(max);
+    }
+
+    /// The window has no system frame; the title bar moves it.
+    fn drag_window(&mut self) {
+        use slint::winit_030::WinitWindowAccessor;
+        if let Some(ui) = self.ui.upgrade() {
+            ui.window().with_winit_window(|w| {
+                let _ = w.drag_window();
+            });
+        }
+    }
+
+    /// Resizing from the window edges: 0 n, 1 ne, 2 e, 3 se, 4 s, 5 sw, 6 w, 7 nw.
+    fn resize_window(&mut self, edge: i32) {
+        use slint::winit_030::{winit::window::ResizeDirection as D, WinitWindowAccessor};
+        let dir = [D::North, D::NorthEast, D::East, D::SouthEast, D::South, D::SouthWest, D::West, D::NorthWest];
+        let Some(&dir) = dir.get(edge as usize) else { return };
+        if let Some(ui) = self.ui.upgrade() {
+            ui.window().with_winit_window(|w| {
+                let _ = w.drag_resize_window(dir);
+            });
+        }
+    }
+
+    /// Keeps the maximize button right when the window manager maximizes or
+    /// restores the window itself (keyboard shortcut, screen edge snap).
+    fn sync_window_state(&self) {
+        if let Some(ui) = self.ui.upgrade() {
+            let s = ui.global::<AppState>();
+            let max = ui.window().is_maximized();
+            if s.get_maximized() != max {
+                s.set_maximized(max);
+            }
+        }
+    }
+
+    fn minimize(&mut self) {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.window().set_minimized(true);
+        }
+    }
+
+    fn quit(&mut self) {
+        let _ = slint::quit_event_loop();
+    }
+
+    // ---- connection -------------------------------------------------------------
 
     fn refresh_ports(&mut self) {
         self.last_port_scan = Instant::now();
@@ -140,6 +448,7 @@ impl Controller {
         if !first_scan {
             for l in added {
                 self.info(format!("Port plugged in: {l}"));
+                self.notify_with(Level::Info, "Port plugged in", &l, false);
             }
             for p in removed {
                 self.warn(format!("Port removed: {p}"));
@@ -179,7 +488,7 @@ impl Controller {
             self.ports
                 .get(s.get_port_index() as usize)
                 .map(|p| p.path.clone())
-                .ok_or_else(|| "No serial port selected".to_string())
+                .ok_or_else(|| "No serial port selected. Plug in a cable or pick the virtual K-line.".to_string())
         };
         let cfg = match s.get_backend_index() {
             0 => BackendConfig::Virtual { echo: s.get_echo() },
@@ -192,22 +501,28 @@ impl Controller {
     fn connect(&mut self) {
         let (cfg, protocol) = match self.config_from_ui() {
             Ok(c) => c,
-            Err(e) => return self.toast(e),
+            Err(e) => return self.notify(Level::Error, "Can't connect", &e),
         };
+        self.save_settings();
         if self.session_cfg.as_ref() != Some(&cfg) {
             self.session = None; // stops the old worker
             match Session::start(&cfg) {
                 Ok(s) => {
+                    let caps = s.capabilities().clone();
                     self.with_state(|st| {
-                        st.set_backend_label(s.capabilities().backend.clone().into());
-                        st.set_simulated(s.capabilities().simulated);
+                        st.set_backend_label(caps.backend.clone().into());
+                        st.set_simulated(caps.simulated);
                     });
+                    self.caps = Some(caps);
                     self.session = Some(s);
                     self.session_cfg = Some(cfg.clone());
                     self.line_epoch = None;
                     self.assembler = bus::Assembler::default();
+                    self.apply_dtc_watch();
+                    self.build_modes();
+                    self.build_guide();
                 }
-                Err(e) => return self.toast(format!("Could not open {}: {e}", cfg.label())),
+                Err(e) => return self.notify(Level::Error, "Can't connect", &format!("Could not open {}: {e}", cfg.label())),
             }
         }
         self.apply_sim();
@@ -233,16 +548,451 @@ impl Controller {
     }
 
     fn toggle_live(&mut self) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        let st = ui.global::<AppState>();
+        if self.session.is_none() {
+            return;
+        }
+        self.live_page = !self.live_page;
+        self.apply_polling();
+    }
+
+    /// Tells the session what to poll: the Live page's coolant and the graphed guide entry.
+    fn apply_polling(&mut self) {
+        let mut services: Vec<Service> = Vec::new();
+        if self.live_page {
+            services.push(Service::CoolantTemp);
+        }
+        if let Some(i) = self.graph {
+            for s in guide::ENTRIES[i].services {
+                if !services.contains(s) {
+                    services.push(*s);
+                }
+            }
+        }
+        let live_page = self.live_page;
+        let ms = self
+            .ui
+            .upgrade()
+            .map(|ui| LIVE_PERIODS_MS[ui.global::<AppState>().get_live_period_index().clamp(0, 3) as usize])
+            .unwrap_or(500);
+        self.with_state(|st| st.set_live(live_page));
         let Some(s) = &self.session else { return };
-        if st.get_live() {
+        if services.is_empty() {
             s.send(Command::StopLive);
         } else {
-            let ms = LIVE_PERIODS_MS[st.get_live_period_index().clamp(0, 3) as usize];
-            s.send(Command::StartLive { services: vec![Service::CoolantTemp], period: Duration::from_millis(ms) });
+            s.send(Command::StartLive { services, period: Duration::from_millis(ms) });
         }
     }
+
+    /// Polling ended under us (disconnect, lost connection): nothing is live any more.
+    fn polling_stopped(&mut self) {
+        self.live_page = false;
+        self.with_state(|st| st.set_live(false));
+        if self.graph.take().is_some() {
+            self.refresh_guide();
+        }
+    }
+
+    // ---- fault codes -------------------------------------------------------------
+
+    fn read_dtcs(&mut self) {
+        if let Some(s) = &self.session {
+            self.with_state(|st| st.set_dtc_reading(true));
+            s.send(Command::ReadDtcs);
+        }
+    }
+
+    fn clear_dtcs(&mut self) {
+        if let Some(s) = &self.session {
+            self.with_state(|st| st.set_dtc_reading(true));
+            self.info("Clearing the fault memory");
+            s.send(Command::ClearDtcs);
+        }
+    }
+
+    /// Pill and detail line of the fault-memory watch.
+    fn set_dtc_state(&self) {
+        let supported = self.caps.as_ref().is_some_and(|c| c.dtcs);
+        let (state, detail) = if !self.connected {
+            ("offline", "The fault memory is read when you connect.".to_string())
+        } else if self.dtc_unavailable_noted || !supported {
+            ("unavailable", diag_core::backend::NO_DTC_SUPPORT.to_string())
+        } else if let Some(p) = self.settings.dtc_period() {
+            let sim = if self.caps.as_ref().is_some_and(|c| c.simulated) { " (simulated ECU)" } else { "" };
+            ("watching", format!("Read at connect, then checked every {} s for new codes{sim}.", p.as_secs()))
+        } else {
+            ("off", "The watch is off (Settings). Use Read now to check by hand.".to_string())
+        };
+        self.with_state(|s| {
+            s.set_dtc_state(state.into());
+            s.set_dtc_detail(detail.into());
+            s.set_dtc_supported(supported && !self.dtc_unavailable_noted);
+        });
+    }
+
+    fn on_dtcs(&mut self, list: Vec<Dtc>, new: Vec<Dtc>, cleared: Vec<Dtc>, baseline: bool) {
+        let now = clock();
+        for d in &list {
+            self.dtc_first_seen.entry(d.code.clone()).or_insert_with(|| now.clone());
+        }
+        let present: BTreeSet<&String> = list.iter().map(|d| &d.code).collect();
+        self.dtc_first_seen.retain(|c, _| present.contains(c));
+        self.dtc_new.retain(|c| present.contains(c));
+        for d in &new {
+            self.dtc_new.insert(d.code.clone());
+        }
+
+        // Stored first, then pending, then permanent; newest news on top.
+        let mut sorted = list.clone();
+        sorted.sort_by_key(|d| (!self.dtc_new.contains(&d.code), d.status, d.code.clone()));
+        let rows: Vec<DtcRow> = sorted
+            .iter()
+            .map(|d| DtcRow {
+                code: d.code.clone().into(),
+                description: d.description().into(),
+                system: d.system().into(),
+                status: d.status.label().into(),
+                first_seen: self.dtc_first_seen.get(&d.code).cloned().unwrap_or_default().into(),
+                is_new: self.dtc_new.contains(&d.code),
+            })
+            .collect();
+        self.dtcs.set_vec(rows);
+        self.with_state(|s| {
+            s.set_dtc_reading(false);
+            s.set_dtc_last_check(now.clone().into());
+        });
+
+        let codes = |v: &[Dtc]| v.iter().map(|d| d.code.as_str()).collect::<Vec<_>>().join(", ");
+        if baseline {
+            if list.is_empty() {
+                self.good("Fault memory read: no codes stored");
+            } else {
+                self.warn(format!("Fault memory read: {} code(s) stored: {}", list.len(), codes(&list)));
+                let title = format!("{} fault code{} in memory", list.len(), if list.len() == 1 { "" } else { "s" });
+                let body = list.iter().take(3).map(|d| d.to_string()).collect::<Vec<_>>().join("\n");
+                self.notify(Level::Warn, &title, &body);
+            }
+        }
+        for d in &new {
+            let what = match d.status {
+                DtcStatus::Pending => "New pending fault code",
+                DtcStatus::Permanent => "New permanent fault code",
+                DtcStatus::Stored => "New fault code",
+            };
+            self.error(format!("{what} {d}"));
+            self.notify(Level::Error, &format!("{what} {}", d.code), d.description());
+        }
+        if !cleared.is_empty() {
+            self.info(format!("Fault code(s) gone: {}", codes(&cleared)));
+            if self.settings.notify_cleared {
+                self.notify(Level::Good, &format!("Cleared: {}", codes(&cleared)), "No longer in the ECU's fault memory.");
+            }
+        }
+        self.console_answer(ConsoleReq::Dtcs, true, if list.is_empty() { "no codes".into() } else { codes(&list) });
+    }
+
+    // ---- console -------------------------------------------------------------------
+
+    fn console_send(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let i = ui.global::<AppState>().get_console_service_index().max(0) as usize;
+        let req = Service::ALL.get(i).map(|s| ConsoleReq::Service(*s)).unwrap_or(ConsoleReq::Dtcs);
+        let Some(s) = &self.session else { return };
+        match req {
+            ConsoleReq::Service(svc) => s.send(Command::Request(svc)),
+            ConsoleReq::Dtcs => s.send(Command::ReadDtcs),
+        }
+        self.console_pending.push_back((req, Instant::now()));
+    }
+
+    /// Records the answer to the oldest console request of this kind, if any.
+    fn console_answer(&mut self, req: ConsoleReq, ok: bool, response: String) {
+        let Some(pos) = self.console_pending.iter().position(|(r, _)| *r == req) else { return };
+        let (_, sent) = self.console_pending.remove(pos).unwrap();
+        let request = match req {
+            ConsoleReq::Service(s) => format!("{} {}", obd_request(s), s.label()),
+            ConsoleReq::Dtcs => CONSOLE_DTCS.to_string(),
+        };
+        self.console.insert(
+            0,
+            ConsoleLine {
+                time: clock().into(),
+                request: request.into(),
+                response: response.into(),
+                ms: format!("{} ms", sent.elapsed().as_millis()).into(),
+                ok,
+            },
+        );
+        if self.console.row_count() > CONSOLE_MAX {
+            self.console.remove(CONSOLE_MAX);
+        }
+    }
+
+    fn console_clear(&mut self) {
+        self.console.set_vec(Vec::new());
+    }
+
+    /// The "Diagnostic modes" table for the current backend.
+    fn build_modes(&self) {
+        let caps = self.caps.as_ref();
+        let has = |s: Service| caps.is_some_and(|c| c.services.contains(&s));
+        let dtc = match caps {
+            Some(c) if c.dtcs && c.simulated => 1,
+            Some(c) if c.dtcs => 2,
+            _ => 0,
+        };
+        let rows = [
+            ("$01", "Current data", "Live values. libOBD2 decodes PID $05 (coolant temperature) so far.", if has(Service::CoolantTemp) { 2 } else { 0 }),
+            ("$02", "Freeze frame", "Values captured when a fault code was stored.", 0),
+            ("$03", "Stored fault codes", "Read once at connect, then watched for new codes.", dtc),
+            ("$04", "Clear fault codes", "Clears codes and resets the monitors.", dtc),
+            ("$05", "O2 sensor monitoring", "Oxygen sensor test results.", 0),
+            ("$06", "On-board monitoring", "Results of non-continuous monitors.", 0),
+            ("$07", "Pending fault codes", "Faults seen in the current or last drive cycle.", dtc),
+            ("$08", "Control of on-board systems", "Run component tests.", 0),
+            ("$09", "Vehicle information", "VIN and calibration ID.", if has(Service::Vin) { 2 } else { 0 }),
+            ("$0A", "Permanent fault codes", "Codes a scan tool cannot clear.", 0),
+            ("DS2", "BMW DS2", "Ident, fault memory and raw requests per ECU. Next on the roadmap.", 0),
+        ];
+        let rows: Vec<ModeRow> = rows
+            .iter()
+            .map(|(m, n, d, s)| ModeRow { mode: (*m).into(), name: (*n).into(), detail: (*d).into(), support: *s })
+            .collect();
+        self.with_state(|s| s.set_modes(ModelRc::new(VecModel::from(rows))));
+    }
+
+    // ---- services guide -------------------------------------------------------------
+
+    /// Whether this connection can read entry `i`, and why (shown under the title).
+    fn guide_support(&self, i: usize) -> (bool, String) {
+        let e = &guide::ENTRIES[i];
+        if e.services.is_empty() {
+            return (false, "libOBD2 in this build cannot request it yet.".into());
+        }
+        if self.guide_rt[i].refused {
+            return (false, "The ECU refused this request on this connection.".into());
+        }
+        // Before the first connect there is no backend yet: every backend runs the same libOBD2.
+        if let Some(caps) = &self.caps {
+            if let Some(s) = e.services.iter().find(|s| !caps.services.contains(s)) {
+                return (false, format!("{} cannot request {} yet.", caps.backend, s.label()));
+            }
+        }
+        let note = if self.connected {
+            "Read by libOBD2. Press Read for the current value."
+        } else {
+            "Read by libOBD2. Connect to read it from the ECU."
+        };
+        (true, note.into())
+    }
+
+    fn guide_row(&self, i: usize) -> GuideEntry {
+        let e = &guide::ENTRIES[i];
+        let rt = &self.guide_rt[i];
+        let (supported, support_note) = self.guide_support(i);
+        let (value, failed) = match &rt.failed {
+            Some(why) => (why.clone(), true),
+            None => {
+                let multi = e.services.len() > 1;
+                let parts: Vec<String> = rt
+                    .values
+                    .iter()
+                    .map(|(s, v)| if multi { format!("{}: {v}", s.label()) } else { v.clone() })
+                    .collect();
+                (parts.join("   ·   "), false)
+            }
+        };
+        GuideEntry {
+            index: i as i32,
+            code: e.code.into(),
+            group: e.group.into(),
+            kind: e.kind.into(),
+            name: e.name.into(),
+            api: e.api.into(),
+            function: e.function.into(),
+            why: e.why.into(),
+            role: e.role.into(),
+            values: e.values.into(),
+            ideal: e.ideal.into(),
+            meaning: e.meaning.into(),
+            note: e.note.into(),
+            map: self.guide_maps[i].clone(),
+            map_caption: e.map_caption.into(),
+            supported,
+            support_note: support_note.into(),
+            can_graph: e.graphable(),
+            value: value.into(),
+            value_at: rt.value_at.clone().into(),
+            value_failed: failed,
+            reading: rt.pending > 0,
+            graphing: self.graph == Some(i),
+        }
+    }
+
+    /// Rebuilds the guide list for the current filter.
+    fn build_guide(&mut self) {
+        let filter = self.ui.upgrade().map(|ui| ui.global::<AppState>().get_guide_filter()).unwrap_or(0);
+        let supported: Vec<bool> = (0..guide::ENTRIES.len()).map(|i| self.guide_support(i).0).collect();
+        let rows: Vec<GuideEntry> = (0..guide::ENTRIES.len())
+            .filter(|&i| match filter {
+                1 => supported[i],
+                2 => !supported[i],
+                _ => true,
+            })
+            .map(|i| self.guide_row(i))
+            .collect();
+        self.guide.set_vec(rows);
+        let n_supported = supported.iter().filter(|s| **s).count() as i32;
+        self.with_state(|s| {
+            s.set_guide_count_all(guide::ENTRIES.len() as i32);
+            s.set_guide_count_supported(n_supported);
+        });
+    }
+
+    /// Updates the rows in place (keeps the scroll position); rebuilds when support changed.
+    fn refresh_guide(&mut self) {
+        let mut rebuild = false;
+        for row in 0..self.guide.row_count() {
+            let Some(old) = self.guide.row_data(row) else { continue };
+            let new = self.guide_row(old.index as usize);
+            rebuild |= new.supported != old.supported;
+            self.guide.set_row_data(row, new);
+        }
+        if rebuild {
+            self.build_guide();
+        }
+    }
+
+    fn guide_filter_changed(&mut self) {
+        self.build_guide();
+    }
+
+    fn guide_read(&mut self, index: i32) {
+        let Some(e) = guide::ENTRIES.get(index as usize) else { return };
+        let i = index as usize;
+        if self.session.is_none() || !self.connected || !self.guide_support(i).0 {
+            return;
+        }
+        self.guide_rt[i].pending = e.services.len();
+        self.guide_rt[i].failed = None;
+        if e.services.contains(&Service::Vin) {
+            self.read_info(); // keeps the Vehicle info page in step
+        } else if let Some(s) = &self.session {
+            for svc in e.services {
+                s.send(Command::Request(*svc));
+            }
+        }
+        self.refresh_guide();
+    }
+
+    fn guide_graph(&mut self, index: i32) {
+        let i = index as usize;
+        if i >= guide::ENTRIES.len() {
+            return;
+        }
+        if self.graph == Some(i) {
+            self.graph = None;
+        } else if self.connected && guide::ENTRIES[i].graphable() && self.guide_support(i).0 {
+            self.graph = Some(i);
+            self.graph_hist.clear();
+            self.with_state(|s| {
+                s.set_guide_graph_line("".into());
+                s.set_guide_graph_area("".into());
+                s.set_guide_graph_span("".into());
+                s.set_guide_graph_now("--".into());
+                s.set_guide_graph_min("--".into());
+                s.set_guide_graph_max("--".into());
+            });
+        } else {
+            return;
+        }
+        self.apply_polling();
+        self.refresh_guide();
+    }
+
+    fn guide_value(&mut self, service: Service, value: &Value, at: Duration) {
+        let mut changed = false;
+        for (i, e) in guide::ENTRIES.iter().enumerate() {
+            if !e.services.contains(&service) {
+                continue;
+            }
+            let rt = &mut self.guide_rt[i];
+            match rt.values.iter_mut().find(|(s, _)| *s == service) {
+                Some(slot) => slot.1 = value.to_string(),
+                None => rt.values.push((service, value.to_string())),
+            }
+            rt.value_at = clock();
+            rt.failed = None;
+            rt.pending = rt.pending.saturating_sub(1);
+            changed = true;
+
+            if self.graph == Some(i) {
+                if let Value::Number { value: v, unit } = value {
+                    let t = at.as_secs_f64();
+                    self.graph_hist.push(t, *v);
+                    let (line, area) = self.graph_hist.paths(t);
+                    let span = self.graph_hist.span(t);
+                    let stats = self.graph_hist.stats();
+                    let fmt = |x: f64| format!("{x:.1} {unit}");
+                    self.with_state(|s| {
+                        s.set_guide_graph_line(line.into());
+                        s.set_guide_graph_area(area.into());
+                        s.set_guide_graph_span(format!("−{span:.0} s").into());
+                        s.set_guide_graph_now(fmt(*v).into());
+                        if let Some(st) = stats {
+                            s.set_guide_graph_min(fmt(st.min).into());
+                            s.set_guide_graph_max(fmt(st.max).into());
+                        }
+                    });
+                }
+            }
+        }
+        if changed {
+            self.refresh_guide();
+        }
+    }
+
+    fn guide_error(&mut self, service: Service, error: &DiagError) {
+        // The ECU answered, but not with the value: it does not support the request.
+        let refused = match error {
+            DiagError::Unsupported(_) => true,
+            DiagError::Obd(st) => st.is_refusal(),
+            _ => false,
+        };
+        let mut changed = false;
+        for (i, e) in guide::ENTRIES.iter().enumerate() {
+            let rt = &mut self.guide_rt[i];
+            if !e.services.contains(&service) || (rt.pending == 0 && self.graph != Some(i)) {
+                continue;
+            }
+            rt.pending = rt.pending.saturating_sub(1);
+            rt.failed = Some(error.to_string());
+            rt.value_at = clock();
+            rt.refused |= refused;
+            if refused && self.graph == Some(i) {
+                self.graph = None;
+                self.apply_polling();
+            }
+            changed = true;
+        }
+        if changed {
+            self.refresh_guide();
+        }
+    }
+
+    /// The connection went away: the worker keeps its poll list, so clear it
+    /// or polling would resume by itself on the next connect.
+    fn stop_polling_on_drop(&mut self) {
+        let was = self.live_page || self.graph.is_some();
+        self.polling_stopped();
+        if was {
+            if let Some(s) = &self.session {
+                s.send(Command::StopLive);
+            }
+        }
+        self.refresh_guide();
+    }
+
+    // ---- simulator -------------------------------------------------------------------
 
     fn apply_sim(&self) {
         let (Some(ui), Some(s)) = (self.ui.upgrade(), &self.session) else { return };
@@ -259,6 +1009,36 @@ impl Controller {
             parity_pct: st.get_fault_parity(),
         });
     }
+
+    fn sim_add_dtc(&mut self, code: SharedString) {
+        let Some(sim) = self.session.as_ref().and_then(|s| s.sim()) else { return };
+        sim.update(|v| {
+            if !v.dtcs.iter().any(|d| d.code == code.as_str()) {
+                v.dtcs.push(Dtc::new(&code, DtcStatus::Stored));
+            }
+        });
+        self.info(format!("Simulator: stored {code} in the ECU's fault memory"));
+        self.sync_sim_dtcs();
+    }
+
+    fn sim_clear_dtcs(&mut self) {
+        let Some(sim) = self.session.as_ref().and_then(|s| s.sim()) else { return };
+        sim.update(|v| v.dtcs.clear());
+        self.info("Simulator: fault memory cleared");
+        self.sync_sim_dtcs();
+    }
+
+    /// Shows what the simulated ECU has stored (it can add P0217 by itself).
+    fn sync_sim_dtcs(&mut self) {
+        let Some(sim) = self.session.as_ref().and_then(|s| s.sim()) else { return };
+        let text = sim.get().dtcs.iter().map(|d| d.code.as_str()).collect::<Vec<_>>().join("  ");
+        if text != self.sim_dtcs_text {
+            self.with_state(|s| s.set_sim_dtcs(text.clone().into()));
+            self.sim_dtcs_text = text;
+        }
+    }
+
+    // ---- bus & history -----------------------------------------------------------------
 
     fn clear_bus(&mut self) {
         self.bus.set_vec(Vec::new());
@@ -283,7 +1063,7 @@ impl Controller {
         });
     }
 
-    // ---- session events ------------------------------------------------------
+    // ---- session events ------------------------------------------------------------------
 
     fn tick(&mut self) {
         if self.last_port_scan.elapsed() >= PORT_SCAN_EVERY {
@@ -296,7 +1076,11 @@ impl Controller {
             } else {
                 self.last_port_scan = Instant::now();
             }
+            self.sync_sim_dtcs();
         }
+        self.notices.tick(Instant::now());
+        self.sync_window_state();
+
         let events: Vec<Event> = match &self.session {
             Some(s) => s.events().try_iter().take(EVENTS_PER_TICK).collect(),
             None => return,
@@ -322,18 +1106,7 @@ impl Controller {
         match ev {
             Event::State(state) => self.on_state(state),
             Event::Value { service, value, at } => self.on_value(service, value, at),
-            Event::Error { context, error } => {
-                let live = context == Service::CoolantTemp.label();
-                if context == Service::Vin.label() || context == Service::CalId.label() {
-                    self.info_done();
-                    self.toast(format!("{context}: {error}"));
-                }
-                if live {
-                    self.warn(format!("{context}: {error}"));
-                } else {
-                    self.error(format!("{context}: {error}"));
-                }
-            }
+            Event::Error { context, error } => self.on_error(context, error),
             Event::Frame(tap) => {
                 if self.line_epoch.is_none() {
                     self.line_epoch = Some(Instant::now() - tap.at);
@@ -346,16 +1119,56 @@ impl Controller {
                 }
             }
             Event::Live(on) => {
-                self.with_state(|s| s.set_live(on));
+                if !on {
+                    self.polling_stopped();
+                }
+                self.live_arrivals.clear();
                 if on {
                     self.info("Live polling started");
                 } else {
+                    self.with_state(|s| s.set_live_rate("".into()));
                     self.info("Live polling stopped");
                 }
             }
             Event::Ds2Response { request, response } => {
                 self.info(format!("DS2 {} → {}", bus::hex(&request), bus::hex(&response)));
             }
+            Event::Dtcs { list, new, cleared, baseline, .. } => self.on_dtcs(list, new, cleared, baseline),
+            Event::DtcsUnavailable(why) => {
+                self.with_state(|s| s.set_dtc_reading(false));
+                self.console_answer(ConsoleReq::Dtcs, false, why.clone());
+                if !self.dtc_unavailable_noted {
+                    self.dtc_unavailable_noted = true;
+                    self.warn(format!("Fault memory: {why}"));
+                    self.notify_with(Level::Warn, "Fault memory not available", &why, false);
+                }
+                self.set_dtc_state();
+            }
+        }
+    }
+
+    fn on_error(&mut self, context: String, error: DiagError) {
+        if let Some(svc) = Service::ALL.into_iter().find(|s| s.label() == context) {
+            self.guide_error(svc, &error);
+        }
+        if let Some(svc) = Service::ALL.into_iter().find(|s| s.label() == context) {
+            self.console_answer(ConsoleReq::Service(svc), false, error.to_string());
+        }
+        if context == "Fault codes" || context == "Clear fault codes" {
+            self.with_state(|s| s.set_dtc_reading(false));
+            self.console_answer(ConsoleReq::Dtcs, false, error.to_string());
+            self.warn(format!("{context}: {error}"));
+            self.notify_with(Level::Warn, &format!("{context} failed"), &error.to_string(), false);
+            return;
+        }
+        if context == Service::Vin.label() || context == Service::CalId.label() {
+            self.info_done();
+            self.notify(Level::Warn, &format!("Could not read {context}"), &error.to_string());
+        }
+        if context == Service::CoolantTemp.label() {
+            self.warn(format!("{context}: {error}"));
+        } else {
+            self.error(format!("{context}: {error}"));
         }
     }
 
@@ -382,38 +1195,68 @@ impl Controller {
                 });
             }
             ConnState::Connected(info) => {
+                self.connected = true;
+                self.dtc_unavailable_noted = false;
+                self.dtc_first_seen.clear();
+                self.dtc_new.clear();
+                self.dtcs.set_vec(Vec::new());
                 self.good(format!("Connected · {} · {}", info.protocol, info.detail));
                 self.with_state(|s| {
                     s.set_state("connected".into());
                     s.set_state_detail(format!("{} · {}", info.protocol, info.detail).into());
-                    s.set_toast("".into());
+                    s.set_dtc_last_check("".into());
+                    s.set_dtc_reading(self.settings.dtc_watch);
                 });
-                self.read_info();
+                self.notify_with(Level::Good, "Connected", &format!("{} · {}", info.protocol, info.detail), false);
+                for rt in &mut self.guide_rt {
+                    *rt = GuideRuntime::default();
+                }
+                self.build_guide();
+                self.set_dtc_state();
+                if self.settings.auto_info {
+                    self.read_info();
+                }
+                self.maybe_autolive();
             }
             ConnState::Disconnected => {
-                self.info("Disconnected");
+                let was = std::mem::replace(&mut self.connected, false);
+                if was {
+                    self.info("Disconnected");
+                }
                 self.reading_info = 0;
+                self.console_pending.clear();
+                self.stop_polling_on_drop();
                 self.with_state(|s| {
                     s.set_state("disconnected".into());
                     s.set_state_detail("".into());
                     s.set_live(false);
                     s.set_reading_info(false);
                     s.set_coolant_valid(false);
+                    s.set_dtc_reading(false);
                 });
+                self.set_dtc_state();
             }
             ConnState::Failed(msg) => {
+                let lost = msg.starts_with("connection lost");
+                self.connected = false;
+                self.console_pending.clear();
+                self.stop_polling_on_drop();
                 self.error(format!("Connection failed: {msg}"));
-                self.toast(format!("Connection failed: {msg}"));
+                self.notify(Level::Error, if lost { "Connection lost" } else { "Connection failed" }, &msg);
                 self.with_state(|s| {
                     s.set_state("failed".into());
                     s.set_state_detail(msg.into());
                     s.set_live(false);
+                    s.set_dtc_reading(false);
                 });
+                self.set_dtc_state();
             }
         }
     }
 
     fn on_value(&mut self, service: Service, value: Value, at: Duration) {
+        self.console_answer(ConsoleReq::Service(service), true, value.to_string());
+        self.guide_value(service, &value, at);
         match (service, &value) {
             (Service::Vin, Value::Text(t)) => {
                 self.info_done();
@@ -426,6 +1269,19 @@ impl Controller {
                 self.with_state(|s| s.set_calid(t.into()));
             }
             (Service::CoolantTemp, Value::Number { value, .. }) => {
+                let now = Instant::now();
+                self.live_arrivals.push_back(now);
+                while self.live_arrivals.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(5)) {
+                    self.live_arrivals.pop_front();
+                }
+                let rate = match (self.live_arrivals.front(), self.live_arrivals.len()) {
+                    (Some(first), n) if n >= 2 => {
+                        let span = now.duration_since(*first).as_secs_f64();
+                        format!("{:.1} /s", (n - 1) as f64 / span.max(0.001))
+                    }
+                    _ => String::new(),
+                };
+
                 let t = at.as_secs_f64();
                 self.coolant.push(t, *value);
                 let stats = self.coolant.stats();
@@ -434,6 +1290,7 @@ impl Controller {
                 self.with_state(|s| {
                     s.set_coolant(*value as f32);
                     s.set_coolant_valid(true);
+                    s.set_live_rate(rate.into());
                     s.set_spark_line(line.into());
                     s.set_spark_area(area.into());
                     s.set_spark_span(if span >= 60.0 { format!("−{:.0} min", span / 60.0) } else { format!("−{span:.0} s") }.into());
@@ -471,13 +1328,20 @@ impl Controller {
             ok,
         };
         self.bus.insert(0, line);
-        if self.bus.row_count() > BUS_MAX {
-            self.bus.remove(BUS_MAX);
+        if self.bus.row_count() > self.settings.bus_max() {
+            self.bus.remove(self.settings.bus_max());
         }
     }
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // The screenshot tour must not touch the user's settings.
+    if let Some(dir) = std::env::var_os("EASYDIAG_SNAPSHOT_DIR") {
+        if std::env::var_os("EASYDIAG_CONFIG").is_none() {
+            std::env::set_var("EASYDIAG_CONFIG", std::path::Path::new(&dir).join("settings.conf"));
+        }
+    }
+
     let ui = AppWindow::new()?;
     let ctl = Rc::new(RefCell::new(Controller::new(&ui)));
     let s = ui.global::<AppState>();
@@ -487,24 +1351,42 @@ fn main() -> Result<(), slint::PlatformError> {
             let ctl = ctl.clone();
             s.$setter(move || ctl.borrow_mut().$method());
         }};
+        ($setter:ident, $method:ident, arg) => {{
+            let ctl = ctl.clone();
+            s.$setter(move |a| ctl.borrow_mut().$method(a));
+        }};
     }
     on!(on_connect, connect);
     on!(on_disconnect, disconnect);
     on!(on_refresh_ports, refresh_ports);
     on!(on_port_selected, port_selected);
+    on!(on_clear_log, clear_log);
     on!(on_read_info, read_info);
     on!(on_toggle_live, toggle_live);
-    on!(on_clear_bus, clear_bus);
     on!(on_clear_history, clear_history);
+    on!(on_read_dtcs, read_dtcs);
+    on!(on_clear_dtcs, clear_dtcs);
+    on!(on_toggle_notices, toggle_notices);
+    on!(on_dismiss_popup, dismiss_popup, arg);
+    on!(on_clear_notices, clear_notices);
+    on!(on_clear_bus, clear_bus);
+    on!(on_console_send, console_send);
+    on!(on_console_clear, console_clear);
+    on!(on_guide_read, guide_read, arg);
+    on!(on_guide_graph, guide_graph, arg);
+    on!(on_guide_filter_changed, guide_filter_changed);
     on!(on_sim_changed, apply_sim);
-    {
-        let weak = ui.as_weak();
-        s.on_dismiss_toast(move || {
-            if let Some(ui) = weak.upgrade() {
-                ui.global::<AppState>().set_toast("".into());
-            }
-        });
-    }
+    on!(on_sim_add_dtc, sim_add_dtc, arg);
+    on!(on_sim_clear_dtcs, sim_clear_dtcs);
+    on!(on_settings_changed, settings_changed);
+    on!(on_reset_settings, reset_settings);
+    on!(on_workspace_changed, workspace_changed);
+    on!(on_toggle_fullscreen, toggle_fullscreen);
+    on!(on_minimize, minimize);
+    on!(on_toggle_maximize, toggle_maximize);
+    on!(on_drag_window, drag_window);
+    on!(on_resize_window, resize_window, arg);
+    on!(on_quit, quit);
 
     let timer = Timer::default();
     {
@@ -513,7 +1395,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     // Dev aid: EASYDIAG_SNAPSHOT_DIR=dir runs a scripted tour against the
-    // virtual ECU, saves one PNG per page and quits.
+    // virtual ECU, saves one picture per page and quits.
     let _tour = std::env::var_os("EASYDIAG_SNAPSHOT_DIR").map(|dir| snapshot::start_tour(&ui, dir.into()));
 
     ui.run()?;

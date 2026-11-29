@@ -51,6 +51,12 @@ impl ObdStatus {
         }
     }
 
+    /// The ECU answered, but refused the request (negative response, or an
+    /// answer for something else): it does not support it.
+    pub fn is_refusal(&self) -> bool {
+        matches!(self.response, st::NOT_SUPPORTED | st::ERR_COMM_ECU_RESPONSE_7F)
+    }
+
     /// The code worth showing: the response error, or the timeout when there is none.
     pub fn code(&self) -> u16 {
         if self.response != st::OK {

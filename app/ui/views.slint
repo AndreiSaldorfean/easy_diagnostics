@@ -1,0 +1,679 @@
+// Gauges dashboard, fault codes, modes & console, and settings.
+import { Button, ComboBox, Switch, ListView, ScrollView } from "std-widgets.slint";
+import { Theme, Card, Pill, PageHeader, Stat } from "theme.slint";
+import { Gauge, Sparkline } from "gauge.slint";
+import { AppState, Workspace } from "state.slint";
+
+// ---- Shared bits ----------------------------------------------------------
+
+component StatusLamp inherits Rectangle {
+    in property <color> tone;
+    in property <string> glyph;
+    in property <bool> pulse;
+    width: 52px;
+    height: 52px;
+    border-radius: 26px;
+    background: root.tone.with-alpha(0.16);
+    border-width: 2px;
+    border-color: root.tone.with-alpha(root.pulse ? (mod(animation-tick() / 1ms, 1600) < 800 ? 0.9 : 0.35) : 0.7);
+    Text {
+        text: root.glyph;
+        color: root.tone;
+        font-size: 22px;
+        font-weight: 700;
+    }
+}
+
+component DtcStatePill inherits Pill {
+    text: AppState.dtc-state == "watching" ? "Watching"
+        : AppState.dtc-state == "unavailable" ? "Not available"
+        : AppState.dtc-state == "offline" ? "Not connected" : "Watch off";
+    tone: AppState.dtc-state == "watching" ? Theme.good
+        : AppState.dtc-state == "unavailable" ? Theme.warn : Theme.faint;
+    pulse: AppState.dtc-reading;
+}
+
+
+// A small number tile for the dashboard's bottom row.
+component Tile inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <string> hint;
+    in property <color> tone: Theme.text;
+    horizontal-stretch: 1;
+    border-radius: Theme.radius;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 2px;
+        Text {
+            text: root.label;
+            color: Theme.faint;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+        }
+        Text {
+            text: root.value;
+            color: root.tone;
+            font-size: 20px;
+            font-weight: 700;
+            overflow: elide;
+        }
+        Text {
+            text: root.hint;
+            color: Theme.faint;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+}
+
+// ---- Gauges workspace -----------------------------------------------------
+
+export component DashboardPage inherits VerticalLayout {
+    spacing: Theme.gap;
+
+    if !AppState.connected: Rectangle {
+        border-radius: Theme.radius;
+        background: AppState.state == "failed" ? Theme.bad-soft : Theme.accent-soft;
+        border-width: 1px;
+        border-color: AppState.state == "failed" ? Theme.bad : Theme.accent.with-alpha(0.5);
+        HorizontalLayout {
+            padding: 14px;
+            padding-left: 18px;
+            spacing: 12px;
+            Text {
+                text: AppState.busy ? "Connecting…  " + AppState.state-detail
+                    : AppState.state == "failed" ? "Connection failed: " + AppState.state-detail
+                    : "Not connected. Press Connect at the top to start; live data starts by itself.";
+                color: Theme.text;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            Button {
+                text: "Connection settings";
+                clicked => { AppState.select-workspace(Workspace.normal); AppState.page = 0; }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.gap;
+        vertical-stretch: 1;
+
+        // Big coolant gauge
+        Card {
+            title: "Engine coolant";
+            subtitle: AppState.live ? "Live · PID $05" : "PID $05 · not polling";
+            width: 360px;
+            Gauge {
+                height: 290px;
+                value: AppState.coolant;
+                active: AppState.coolant-valid;
+                label: AppState.live ? "LIVE" : "PAUSED";
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Stat { label: "MIN"; value: AppState.coolant-min; }
+                Stat { label: "MAX"; value: AppState.coolant-max; }
+                Stat { label: "AVG"; value: AppState.coolant-avg; }
+            }
+            Rectangle { vertical-stretch: 1; }
+            Button {
+                text: AppState.live ? "■  Pause live data" : "▶  Start live data";
+                enabled: AppState.connected;
+                clicked => { AppState.toggle-live(); }
+            }
+        }
+
+        VerticalLayout {
+            spacing: Theme.gap;
+            horizontal-stretch: 1;
+
+            HorizontalLayout {
+                spacing: Theme.gap;
+                // Fault memory: the check-engine lamp
+                Card {
+                    title: "Fault memory";
+                    horizontal-stretch: 1;
+                    preferred-width: 1px; // share the row evenly, whatever the content
+                    HorizontalLayout {
+                        spacing: 14px;
+                        StatusLamp {
+                            tone: !AppState.connected ? Theme.faint
+                                : AppState.dtcs.length > 0 ? Theme.bad
+                                : AppState.dtc-state == "watching" ? Theme.good : Theme.warn;
+                            glyph: AppState.dtcs.length > 0 ? "!" : AppState.dtc-state == "watching" ? "✓" : "?";
+                            pulse: AppState.dtcs.length > 0;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: !AppState.connected ? "—"
+                                    : AppState.dtcs.length > 0 ? AppState.dtcs.length + (AppState.dtcs.length == 1 ? " fault code" : " fault codes")
+                                    : AppState.dtc-state == "watching" ? "No fault codes"
+                                    : AppState.dtc-state == "unavailable" ? "Can't read codes" : "Not checked";
+                                color: AppState.dtcs.length > 0 ? Theme.bad : Theme.text;
+                                font-size: 18px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: AppState.dtc-last-check != "" ? "Last check " + AppState.dtc-last-check : AppState.dtc-detail;
+                                color: Theme.faint;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        for d[i] in AppState.dtcs: VerticalLayout {
+                            if i < 3: HorizontalLayout {
+                                spacing: 10px;
+                                padding-top: 2px;
+                                padding-bottom: 2px;
+                                Text {
+                                    text: d.code;
+                                    color: Theme.status-color(d.status);
+                                    font-family: Theme.mono;
+                                    font-weight: 700;
+                                    width: 56px;
+                                }
+                                Text {
+                                    text: d.description;
+                                    color: Theme.muted;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                if d.is-new: Text {
+                                    text: "NEW";
+                                    color: Theme.bad;
+                                    font-size: 10px;
+                                    font-weight: 800;
+                                }
+                            }
+                        }
+                        if AppState.dtcs.length > 3: Text {
+                            text: "+ " + (AppState.dtcs.length - 3) + " more";
+                            color: Theme.faint;
+                            font-size: 11px;
+                        }
+                    }
+                }
+                // Vehicle identity
+                Card {
+                    title: "Vehicle";
+                    horizontal-stretch: 1;
+                    preferred-width: 1px;
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text { text: "VIN"; color: Theme.faint; font-size: 11px; font-weight: 700; }
+                        Text {
+                            text: AppState.vin != "" ? AppState.vin : "—";
+                            color: AppState.vin != "" ? Theme.text : Theme.faint;
+                            font-family: Theme.mono;
+                            font-size: 17px;
+                            letter-spacing: 1px;
+                            overflow: elide;
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text { text: "CALIBRATION ID"; color: Theme.faint; font-size: 11px; font-weight: 700; }
+                        Text {
+                            text: AppState.calid != "" ? AppState.calid : "—";
+                            color: AppState.calid != "" ? Theme.text : Theme.faint;
+                            font-family: Theme.mono;
+                            font-size: 15px;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+
+            Card {
+                title: "Coolant history";
+                subtitle: "Rate " + AppState.coolant-rate;
+                vertical-stretch: 1;
+                Sparkline {
+                    vertical-stretch: 1;
+                    min-height: 120px;
+                    line-path: AppState.spark-line;
+                    area-path: AppState.spark-area;
+                    tone: Theme.good;
+                }
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: AppState.spark-span; color: Theme.faint; font-size: 11px; }
+                    Text { text: "now"; color: Theme.faint; font-size: 11px; }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.gap;
+        Tile {
+            label: "LINK";
+            value: AppState.connected ? "Up" : AppState.busy ? "Connecting" : "Down";
+            hint: AppState.connected ? AppState.state-detail : AppState.backend-label;
+            tone: AppState.connected ? Theme.good : AppState.state == "failed" ? Theme.bad : Theme.faint;
+        }
+        Tile {
+            label: "POLL RATE";
+            value: AppState.live && AppState.live-rate != "" ? AppState.live-rate : "—";
+            hint: AppState.live ? "live data running" : "live data paused";
+        }
+        Tile {
+            label: "BUS FRAMES";
+            value: AppState.bus-frames;
+            hint: AppState.bus-errors > 0 ? AppState.bus-errors + " with errors" : "no line errors";
+            tone: AppState.bus-errors > 0 ? Theme.warn : Theme.text;
+        }
+        Tile {
+            label: "FAULT WATCH";
+            value: AppState.dtc-state == "watching" ? "On" : AppState.dtc-state == "unavailable" ? "N/A" : "Off";
+            hint: AppState.dtc-detail;
+            tone: AppState.dtc-state == "watching" ? Theme.good : AppState.dtc-state == "unavailable" ? Theme.warn : Theme.faint;
+        }
+    }
+}
+
+// ---- Fault codes ------------------------------------------------------------
+
+export component FaultsPage inherits VerticalLayout {
+    property <bool> confirm-clear;
+    spacing: Theme.gap;
+
+    HorizontalLayout {
+        spacing: 10px;
+        PageHeader {
+            title: "Fault codes";
+            subtitle: "Trouble codes in the ECU's fault memory. They are read once when you connect, then watched: anything new raises a notification.";
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                horizontal-stretch: 0;
+                text: AppState.dtc-reading ? "Reading…" : "Read now";
+                primary: true;
+                enabled: AppState.connected && !AppState.dtc-reading;
+                clicked => { AppState.read-dtcs(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                horizontal-stretch: 0;
+                text: root.confirm-clear ? "Click again to clear" : "Clear codes";
+                enabled: AppState.connected && AppState.dtc-supported && AppState.dtcs.length > 0;
+                clicked => {
+                    if (root.confirm-clear) {
+                        root.confirm-clear = false;
+                        AppState.clear-dtcs();
+                    } else {
+                        root.confirm-clear = true;
+                    }
+                }
+            }
+        }
+    }
+    Timer {
+        interval: 3s;
+        running: root.confirm-clear;
+        triggered => { root.confirm-clear = false; }
+    }
+
+    Card {
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                DtcStatePill { }
+            }
+            Text {
+                text: AppState.dtc-detail;
+                color: AppState.dtc-state == "unavailable" ? Theme.warn : Theme.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            if AppState.dtc-last-check != "": Text {
+                text: "Last check " + AppState.dtc-last-check;
+                color: Theme.faint;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    Card {
+        vertical-stretch: 1;
+        if AppState.dtcs.length == 0: VerticalLayout {
+            alignment: center;
+            spacing: 10px;
+            vertical-stretch: 1;
+            HorizontalLayout {
+                alignment: center;
+                StatusLamp {
+                    tone: AppState.dtc-state == "watching" ? Theme.good : Theme.faint;
+                    glyph: AppState.dtc-state == "watching" ? "✓" : "–";
+                }
+            }
+            Text {
+                text: AppState.dtc-state == "watching" ? "No fault codes stored."
+                    : AppState.dtc-state == "unavailable" ? "This connection can't read the fault memory yet."
+                    : AppState.connected ? "Fault codes have not been read." : "Connect to read the fault memory.";
+                color: Theme.muted;
+                horizontal-alignment: center;
+            }
+        }
+        if AppState.dtcs.length > 0: HorizontalLayout {
+            spacing: 12px;
+            Text { text: "CODE"; width: 70px; color: Theme.faint; font-size: 11px; font-weight: 600; }
+            Text { text: "STATUS"; width: 92px; color: Theme.faint; font-size: 11px; font-weight: 600; }
+            Text { text: "DESCRIPTION"; horizontal-stretch: 1; color: Theme.faint; font-size: 11px; font-weight: 600; }
+            Text { text: "SYSTEM"; width: 96px; color: Theme.faint; font-size: 11px; font-weight: 600; }
+            Text { text: "FIRST SEEN"; width: 80px; color: Theme.faint; font-size: 11px; font-weight: 600; }
+        }
+        if AppState.dtcs.length > 0: ListView {
+            vertical-stretch: 1;
+            for d[i] in AppState.dtcs: Rectangle {
+                height: 44px;
+                border-radius: Theme.radius-sm;
+                background: d.is-new ? Theme.bad-soft : mod(i, 2) == 0 ? transparent : Theme.surface-2.with-alpha(0.5);
+                HorizontalLayout {
+                    spacing: 12px;
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    Text {
+                        text: d.code;
+                        width: 64px;
+                        color: Theme.status-color(d.status);
+                        font-family: Theme.mono;
+                        font-size: 15px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        width: 92px;
+                        alignment: center;
+                        Pill {
+                            text: d.status;
+                            tone: Theme.status-color(d.status);
+                        }
+                    }
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 8px;
+                        Text {
+                            text: d.description;
+                            color: Theme.text;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        if d.is-new: VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 40px;
+                                height: 18px;
+                                border-radius: 9px;
+                                background: Theme.bad;
+                                Text { text: "NEW"; color: #0b0d12; font-size: 10px; font-weight: 800; }
+                            }
+                        }
+                    }
+                    Text {
+                        text: d.system;
+                        width: 96px;
+                        color: Theme.muted;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: d.first-seen;
+                        width: 80px;
+                        color: Theme.faint;
+                        font-family: Theme.mono;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- Modes & console (advanced) ---------------------------------------------
+
+export component ModesPage inherits VerticalLayout {
+    spacing: Theme.gap;
+    PageHeader {
+        title: "Modes & console";
+        subtitle: "What this connection can do, mode by mode, and a console to send any supported request by hand.";
+    }
+    HorizontalLayout {
+        spacing: Theme.gap;
+        vertical-stretch: 1;
+        Card {
+            title: "Diagnostic modes";
+            subtitle: "Support depends on libOBD2 and on the backend you are connected through.";
+            horizontal-stretch: 1;
+            for m in AppState.modes: HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: m.mode;
+                    width: 44px;
+                    color: Theme.accent;
+                    font-family: Theme.mono;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Text { text: m.name; color: Theme.text; font-size: 13px; }
+                    Text { text: m.detail; color: Theme.faint; font-size: 11px; wrap: word-wrap; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    width: 128px;
+                    Pill {
+                        text: m.support == 2 ? "Supported" : m.support == 1 ? "Simulator only" : "Not yet";
+                        tone: m.support == 2 ? Theme.good : m.support == 1 ? Theme.warn : Theme.faint;
+                    }
+                }
+            }
+            Rectangle { }
+        }
+        Card {
+            title: "Request console";
+            subtitle: "Runs on the session thread like every other request; results also update the other pages.";
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 8px;
+                ComboBox {
+                    horizontal-stretch: 1;
+                    model: AppState.console-services;
+                    current-index <=> AppState.console-service-index;
+                }
+                Button {
+                    text: "Send";
+                    primary: true;
+                    enabled: AppState.connected;
+                    clicked => { AppState.console-send(); }
+                }
+                Button {
+                    text: "Clear";
+                    clicked => { AppState.console-clear(); }
+                }
+            }
+            ListView {
+                vertical-stretch: 1;
+                for c in AppState.console: HorizontalLayout {
+                    spacing: 10px;
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    Text { text: c.time; width: 64px; color: Theme.faint; font-family: Theme.mono; font-size: 12px; }
+                    Text { text: c.request; width: 200px; color: Theme.tx; font-size: 12px; overflow: elide; }
+                    Text {
+                        text: c.response;
+                        horizontal-stretch: 1;
+                        color: c.ok ? Theme.text : Theme.bad;
+                        font-family: Theme.mono;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    Text { text: c.ms; width: 60px; color: Theme.faint; font-family: Theme.mono; font-size: 12px; horizontal-alignment: right; }
+                }
+            }
+        }
+    }
+}
+
+// ---- Settings ------------------------------------------------------------------
+
+component SettingRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> hint;
+    spacing: 16px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Text { text: root.label; color: Theme.text; font-size: 13px; }
+        if root.hint != "": Text { text: root.hint; color: Theme.faint; font-size: 11px; wrap: word-wrap; }
+    }
+    VerticalLayout {
+        alignment: center;
+        @children
+    }
+}
+
+export component SettingsPage inherits VerticalLayout {
+    spacing: Theme.gap;
+    HorizontalLayout {
+        PageHeader {
+            title: "Settings";
+            subtitle: "Saved automatically to " + AppState.settings-path;
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                horizontal-stretch: 0;
+                text: "Reset to defaults";
+                clicked => { AppState.reset-settings(); }
+            }
+        }
+    }
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            alignment: start;
+            padding-right: 12px;
+            GridLayout {
+            spacing: Theme.gap;
+            Row {
+                Card {
+                    title: "General";
+                    horizontal-stretch: 1;
+                    preferred-width: 1px;
+                    SettingRow {
+                        label: "Workspace at startup";
+                        hint: "Gauges shows everything on one screen; Advanced adds the tools.";
+                        ComboBox {
+                            width: 170px;
+                            model: ["Gauges", "Normal", "Advanced", "Last used"];
+                            current-index <=> AppState.set-startup-workspace;
+                            selected => { AppState.settings-changed(); }
+                        }
+                    }
+                    SettingRow {
+                        label: "Read vehicle info on connect";
+                        hint: "VIN and calibration ID.";
+                        Switch {
+                            checked <=> AppState.set-auto-info;
+                            toggled => { AppState.settings-changed(); }
+                        }
+                    }
+                    SettingRow {
+                        label: "Start live data in Gauges";
+                        hint: "Poll live values as soon as you connect, or switch to Gauges while connected.";
+                        Switch {
+                            checked <=> AppState.set-gauges-autolive;
+                            toggled => { AppState.settings-changed(); }
+                        }
+                    }
+                }
+                Card {
+                    title: "Fault monitoring";
+                    horizontal-stretch: 1;
+                    preferred-width: 1px;
+                    SettingRow {
+                        label: "Watch the fault memory";
+                        hint: "Read the codes on connect, then check for new ones in the background.";
+                        Switch {
+                            checked <=> AppState.set-dtc-watch;
+                            toggled => { AppState.settings-changed(); }
+                        }
+                    }
+                    SettingRow {
+                        label: "Check every";
+                        ComboBox {
+                            width: 170px;
+                            model: ["5 seconds", "15 seconds", "30 seconds", "1 minute"];
+                            current-index <=> AppState.set-dtc-period-index;
+                            enabled: AppState.set-dtc-watch;
+                            selected => { AppState.settings-changed(); }
+                        }
+                    }
+                    SettingRow {
+                        label: "Notify when codes are cleared";
+                        hint: "Also tell me when a code disappears.";
+                        Switch {
+                            checked <=> AppState.set-notify-cleared;
+                            toggled => { AppState.settings-changed(); }
+                        }
+                    }
+                }
+            }
+            Row {
+                Card {
+                    title: "Notifications";
+                    horizontal-stretch: 1;
+                    preferred-width: 1px;
+                    SettingRow {
+                        label: "Pop-ups";
+                        hint: "Show new notifications in the corner for a few seconds. They always go to the bell.";
+                        Switch {
+                            checked <=> AppState.set-popups;
+                            toggled => { AppState.settings-changed(); }
+                        }
+                    }
+                }
+                Card {
+                    title: "Bus monitor";
+                    horizontal-stretch: 1;
+                    preferred-width: 1px;
+                    SettingRow {
+                        label: "Frames to keep";
+                        hint: "Older frames are dropped.";
+                        ComboBox {
+                            width: 170px;
+                            model: ["1 000", "3 000", "10 000"];
+                            current-index <=> AppState.set-bus-max-index;
+                            selected => { AppState.settings-changed(); }
+                        }
+                    }
+                }
+            }
+            }
+        }
+    }
+}

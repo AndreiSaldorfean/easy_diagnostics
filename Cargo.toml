@@ -16,6 +16,7 @@ thiserror = "2"
 fastrand = "2"
 serialport = { version = "4.10", default-features = false }
 libc = "0.2"
+image = { version = "0.25", default-features = false, features = ["png"] }
 slint = "1.18"
 slint-build = "1.18"
 bindgen = "0.72"

@@ -8,7 +8,7 @@
 use diag_core::adapter::{self, AdapterBackend};
 use diag_core::backend::{self, BackendConfig, DiagBackend, Protocol, Service, Value};
 use diag_core::line::{Dir, TapEvent};
-use diag_core::{DiagError, Session};
+use diag_core::{DiagError, Dtc, DtcStatus, Session};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -45,6 +45,13 @@ fn suite(name: &str, mut b: Box<dyn DiagBackend>, simulated: bool) {
     let Value::Number { value, unit } = temp else { panic!("{name}: coolant is not a number") };
     assert_eq!(unit, "°C");
     assert!((-40.0..=215.0).contains(&value), "{name}: coolant {value} out of range");
+
+    match b.read_dtcs() {
+        Ok(list) if simulated => assert!(list.is_empty(), "{name}: fresh simulator has no codes: {list:?}"),
+        Ok(_) => {}
+        Err(DiagError::Unsupported(_)) if !simulated => {}
+        Err(e) => panic!("{name}: read DTCs: {e}"),
+    }
 
     if simulated {
         assert_eq!(vin, SIM_VIN, "{name}");
@@ -159,4 +166,89 @@ fn hardware_adapter() {
     let _g = serial();
     let Ok(path) = std::env::var("DIAG_TEST_ADAPTER") else { return };
     suite("adapter-hw", backend::open(&BackendConfig::Adapter { path, baud: 115_200 }).unwrap(), false);
+}
+
+#[test]
+fn adapter_forwards_fault_codes() {
+    let _g = serial();
+    let (host, mut dev) = adapter::pipe();
+    let stop = Arc::new(AtomicBool::new(false));
+    let inner = backend::open(&BackendConfig::Virtual { echo: false }).unwrap();
+    let sim = inner.sim().unwrap();
+    sim.update(|s| s.dtcs = vec![Dtc::new("P0420", DtcStatus::Stored), Dtc::new("P0171", DtcStatus::Pending)]);
+    let server = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut inner = inner;
+            let _ = adapter::serve(inner.as_mut(), &mut dev, "fake-adapter", &stop);
+        })
+    };
+    let mut b = AdapterBackend::new(host, "pipe");
+    b.connect(Protocol::Iso9141).unwrap();
+    assert!(b.capabilities().dtcs);
+    let list = b.read_dtcs().unwrap();
+    assert_eq!(list, vec![Dtc::new("P0420", DtcStatus::Stored), Dtc::new("P0171", DtcStatus::Pending)]);
+    b.clear_dtcs().unwrap();
+    assert!(b.read_dtcs().unwrap().is_empty());
+    b.disconnect().unwrap();
+    drop(b);
+    stop.store(true, Ordering::Relaxed);
+    server.join().unwrap();
+}
+
+#[test]
+fn overheating_sets_p0217() {
+    let _g = serial();
+    let mut b = backend::open(&BackendConfig::Virtual { echo: false }).unwrap();
+    b.sim().unwrap().update(|s| {
+        s.warmup = false;
+        s.coolant_c = 121.0;
+    });
+    b.connect(Protocol::Iso9141).unwrap();
+    assert!(b.read_dtcs().unwrap().is_empty());
+    b.request(Service::CoolantTemp).unwrap();
+    assert_eq!(b.read_dtcs().unwrap(), vec![Dtc::new("P0217", DtcStatus::Stored)]);
+}
+
+#[test]
+fn session_watch_reports_new_fault_codes() {
+    use diag_core::session::Command;
+    let _g = serial();
+    let s = Session::start(&BackendConfig::Virtual { echo: false }).unwrap();
+    let sim = s.sim().unwrap().clone();
+    sim.update(|st| st.dtcs = vec![Dtc::new("P0300", DtcStatus::Stored)]);
+    s.send(Command::WatchDtcs(Some(Duration::from_millis(200))));
+    s.send(Command::Connect(Protocol::Iso9141));
+
+    let next_dtcs = || loop {
+        match s.events().recv_timeout(Duration::from_secs(10)).expect("no DTC event") {
+            diag_core::Event::Dtcs { list, new, cleared, baseline, .. } => return (list, new, cleared, baseline),
+            diag_core::Event::State(diag_core::ConnState::Failed(m)) => panic!("connect failed: {m}"),
+            _ => continue,
+        }
+    };
+    let (list, new, _, baseline) = next_dtcs();
+    assert!(baseline);
+    assert_eq!(list.len(), 1);
+    assert!(new.is_empty(), "codes present at connect are not news");
+
+    sim.update(|st| st.dtcs.push(Dtc::new("P0118", DtcStatus::Stored)));
+    let (_, new, _, baseline) = loop {
+        let r = next_dtcs();
+        if !r.1.is_empty() {
+            break r;
+        }
+    };
+    assert!(!baseline);
+    assert_eq!(new, vec![Dtc::new("P0118", DtcStatus::Stored)]);
+
+    s.send(Command::ClearDtcs);
+    let (list, _, cleared, _) = loop {
+        let r = next_dtcs();
+        if !r.2.is_empty() {
+            break r;
+        }
+    };
+    assert!(list.is_empty());
+    assert_eq!(cleared.len(), 2);
 }

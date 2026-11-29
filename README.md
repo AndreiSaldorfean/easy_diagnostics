@@ -4,7 +4,27 @@ A modern desktop diagnostics app for **OBD2** and **BMW DS2**, built on
 [libOBD2](https://github.com/AndreiSaldorfean/libOBD2). Rust + [Slint](https://slint.dev).
 
 > Status: OBD2 over ISO 9141-2 works end to end against libOBD2's ECU simulator
-> (VIN, calibration ID, live coolant temperature, bus monitor). DS2 is next.
+> (VIN, calibration ID, live coolant temperature, fault-memory watch, bus monitor).
+> DS2 is next.
+
+## Workspaces
+
+Pick one at the top right (or **View** menu, Ctrl+1/2/3). Each step down shows more:
+
+| Workspace | What you get |
+|---|---|
+| **Gauges** | Everything important on one screen: coolant gauge and history, check-engine lamp with the stored codes, VIN, link and poll rate. Live data starts by itself. |
+| **Normal** | Connection, vehicle info, live data, fault codes. |
+| **Advanced** | Adds diagnostic modes and a request console, the bus monitor and the ECU simulator, plus line options (K-line echo). |
+
+**Fault-memory watch:** on connect the app reads the ECU's fault codes once (the
+baseline), then checks again in the background (every 15 s by default). Any code
+that appears afterwards raises a notification (bell + pop-up) in every workspace.
+Real ECUs need libOBD2 support for OBD2 modes $03/$04/$07 (and the DS2 fault
+memory), which is next on the roadmap; until then the watch runs against the
+simulated ECU, and an adapter can serve it through the bridge's `READ_DTCS` /
+`CLEAR_DTCS` messages. Settings (**Settings → Preferences**, Ctrl+,) are saved to
+`~/.config/easy-diagnostics/settings.conf`.
 
 ## Run it
 
@@ -85,8 +105,10 @@ tour against the virtual ECU and saves a screenshot (PPM) of every page.
 
 1. ~~Workspace, FFI, port-agnostic backends, virtual ECU~~
 2. ~~OBD2 end to end, UI shell, bus monitor~~
-3. BMW DS2 datalink in libOBD2 + DS2 ECU simulator + DS2 pages (ident, fault memory, raw console)
-4. Bridge firmware in libOBD2 (`include/bridge_proto.h`), first on `examples/stm32f4` over USB CDC
-5. More PIDs and OBD2 fault codes (modes $03/$04) in libOBD2
+3. ~~Workspaces (Gauges / Normal / Advanced), settings, notifications, fault-memory watch~~
+4. Fault codes in libOBD2: OBD2 modes $03/$04/$07, so the watch works on real ECUs
+5. BMW DS2 datalink in libOBD2 + DS2 ECU simulator + DS2 pages (ident, fault memory, raw console)
+6. Bridge firmware in libOBD2 (`include/bridge_proto.h`), first on `examples/stm32f4` over USB CDC
+7. More PIDs in libOBD2
 
 Built with Slint under its royalty-free desktop license (attribution on the About page).

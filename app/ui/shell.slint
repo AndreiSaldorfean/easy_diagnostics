@@ -1,0 +1,733 @@
+// Window chrome: top bar (workspace switch, status, notifications), sidebar,
+// notification panel and pop-ups. Shared by every workspace.
+import { Button, ListView } from "std-widgets.slint";
+import { Theme, Pill } from "theme.slint";
+import { AppState, Workspace, Notice } from "state.slint";
+
+export component StatePill inherits Pill {
+    text: AppState.state == "connected" ? "Connected"
+        : AppState.state == "connecting" ? "Connecting…"
+        : AppState.state == "failed" ? "Connection failed" : "Offline";
+    tone: AppState.state == "connected" ? Theme.good
+        : AppState.state == "connecting" ? Theme.warn
+        : AppState.state == "failed" ? Theme.bad : Theme.faint;
+    pulse: AppState.state == "connecting" || (AppState.state == "connected" && AppState.live);
+}
+
+
+// ---- Top bar ------------------------------------------------------------
+
+component Segment inherits Rectangle {
+    in property <string> text;
+    in property <string> glyph;
+    in property <bool> active;
+    callback clicked;
+    height: 30px;
+    border-radius: 7px;
+    background: root.active ? Theme.accent : (ta.has-hover ? Theme.surface-3 : transparent);
+    animate background { duration: 140ms; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 14px;
+        spacing: 6px;
+        Text {
+            text: root.glyph;
+            color: root.active ? #0b0d12 : Theme.muted;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.text;
+            color: root.active ? #0b0d12 : Theme.text;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Gauges ▸ Normal ▸ Advanced: each step down shows more detail.
+export component WorkspaceSwitch inherits Rectangle {
+    height: 38px;
+    border-radius: 10px;
+    background: Theme.surface-2;
+    border-width: 1px;
+    border-color: Theme.border;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        Segment {
+            glyph: "◔";
+            text: "Gauges";
+            active: AppState.workspace == Workspace.gauges;
+            clicked => { AppState.select-workspace(Workspace.gauges); }
+        }
+        Segment {
+            glyph: "▤";
+            text: "Normal";
+            active: AppState.workspace == Workspace.normal;
+            clicked => { AppState.select-workspace(Workspace.normal); }
+        }
+        Segment {
+            glyph: "⌘";
+            text: "Advanced";
+            active: AppState.workspace == Workspace.advanced;
+            clicked => { AppState.select-workspace(Workspace.advanced); }
+        }
+    }
+}
+
+component IconButton inherits Rectangle {
+    in property <string> glyph;
+    in property <bool> active;
+    in property <int> badge;
+    in property <color> badge-color: Theme.bad;
+    callback clicked;
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: root.active ? Theme.accent-soft : (ta.has-hover ? Theme.surface-3 : Theme.surface-2);
+    border-width: 1px;
+    border-color: root.active ? Theme.accent : Theme.border;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Text {
+        text: root.glyph;
+        color: root.active ? Theme.accent : Theme.text;
+        font-size: 16px;
+    }
+    if root.badge > 0: Rectangle {
+        x: parent.width - self.width + 5px;
+        y: -5px;
+        width: max(18px, badge-text.preferred-width + 10px);
+        height: 18px;
+        border-radius: 9px;
+        background: root.badge-color;
+        badge-text := Text {
+            text: root.badge > 99 ? "99+" : root.badge;
+            color: #0b0d12;
+            font-size: 10px;
+            font-weight: 800;
+        }
+    }
+}
+
+// A title in the bar that drops its menu down on click.
+component MenuTitle inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    height: 30px;
+    width: label.preferred-width + 20px;
+    border-radius: 6px;
+    background: ta.has-hover || ta.pressed ? Theme.surface-3 : transparent;
+    label := Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: 13px;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    @children
+}
+
+// Minimize / maximize / close.
+component WindowButton inherits Rectangle {
+    in property <string> glyph;
+    in property <color> hover-color: Theme.surface-3;
+    callback clicked;
+    width: 46px;
+    height: 100%;
+    background: ta.has-hover ? root.hover-color : transparent;
+    animate background { duration: 100ms; }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    Text {
+        text: root.glyph;
+        color: ta.has-hover && root.hover-color != Theme.surface-3 ? #ffffff : Theme.muted;
+        font-size: 14px;
+    }
+}
+
+// The one bar at the top: brand, menus, drag area with the title, connection,
+// notifications, workspace switch and the window buttons. The window has no
+// system frame, so this bar also moves (drag) and maximizes (double-click) it.
+export component TopBar inherits Rectangle {
+    height: 52px;
+    background: Theme.surface;
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        spacing: 4px;
+
+        // Brand
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            padding-right: 8px;
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 8px;
+                background: @linear-gradient(135deg, Theme.accent 0%, Theme.good 100%);
+                Text {
+                    text: "ed";
+                    color: #0b0d12;
+                    font-size: 13px;
+                    font-weight: 800;
+                }
+            }
+        }
+
+        // Menus
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            MenuTitle {
+                text: "File";
+                clicked => { file-menu.show({ x: 0px, y: self.height + 6px }); }
+                file-menu := ContextMenuArea {
+                    Menu {
+                        MenuItem {
+                            title: "Connect                     Ctrl+K";
+                            enabled: !AppState.connected && !AppState.busy;
+                            activated => { AppState.connect(); }
+                        }
+                        MenuItem {
+                            title: (AppState.busy ? "Cancel connecting" : "Disconnect") + "      Ctrl+Shift+K";
+                            enabled: AppState.connected || AppState.busy;
+                            activated => { AppState.disconnect(); }
+                        }
+                        MenuSeparator { }
+                        MenuItem {
+                            title: "Read vehicle info";
+                            enabled: AppState.connected;
+                            activated => { AppState.read-info(); }
+                        }
+                        MenuItem {
+                            title: "Read fault codes";
+                            enabled: AppState.connected;
+                            activated => { AppState.read-dtcs(); }
+                        }
+                        MenuSeparator { }
+                        MenuItem {
+                            title: "Clear session log";
+                            activated => { AppState.clear-log(); }
+                        }
+                        MenuSeparator { }
+                        MenuItem {
+                            title: "Quit                            Ctrl+Q";
+                            activated => { AppState.quit(); }
+                        }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            MenuTitle {
+                text: "View";
+                clicked => { view-menu.show({ x: 0px, y: self.height + 6px }); }
+                view-menu := ContextMenuArea {
+                    Menu {
+                        MenuItem {
+                            title: "Gauges              Ctrl+1";
+                            checked: AppState.workspace == Workspace.gauges;
+                            activated => { AppState.select-workspace(Workspace.gauges); }
+                        }
+                        MenuItem {
+                            title: "Normal               Ctrl+2";
+                            checked: AppState.workspace == Workspace.normal;
+                            activated => { AppState.select-workspace(Workspace.normal); }
+                        }
+                        MenuItem {
+                            title: "Advanced           Ctrl+3";
+                            checked: AppState.workspace == Workspace.advanced;
+                            activated => { AppState.select-workspace(Workspace.advanced); }
+                        }
+                        MenuSeparator { }
+                        MenuItem {
+                            title: "Fault codes";
+                            activated => {
+                                if (AppState.workspace == Workspace.gauges) {
+                                    AppState.select-workspace(Workspace.normal);
+                                }
+                                AppState.page = 7;
+                            }
+                        }
+                        MenuItem {
+                            title: "Notifications    Ctrl+Shift+N";
+                            activated => { AppState.toggle-notices(); }
+                        }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            MenuTitle {
+                text: "Window";
+                clicked => { window-menu.show({ x: 0px, y: self.height + 6px }); }
+                window-menu := ContextMenuArea {
+                    Menu {
+                        MenuItem {
+                            title: "Full screen          F11";
+                            checked: AppState.fullscreen;
+                            activated => { AppState.toggle-fullscreen(); }
+                        }
+                        MenuItem {
+                            title: AppState.maximized ? "Restore" : "Maximize";
+                            activated => { AppState.toggle-maximize(); }
+                        }
+                        MenuItem {
+                            title: "Minimize            Ctrl+M";
+                            activated => { AppState.minimize(); }
+                        }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            MenuTitle {
+                text: "Settings";
+                clicked => { settings-menu.show({ x: 0px, y: self.height + 6px }); }
+                settings-menu := ContextMenuArea {
+                    Menu {
+                        MenuItem {
+                            title: "Preferences…      Ctrl+,";
+                            activated => { AppState.page = 9; }
+                        }
+                        MenuSeparator { }
+                        MenuItem {
+                            title: "Watch fault memory";
+                            checked: AppState.set-dtc-watch;
+                            activated => {
+                                AppState.set-dtc-watch = !AppState.set-dtc-watch;
+                                AppState.settings-changed();
+                            }
+                        }
+                        MenuItem {
+                            title: "Notification pop-ups";
+                            checked: AppState.set-popups;
+                            activated => {
+                                AppState.set-popups = !AppState.set-popups;
+                                AppState.settings-changed();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            MenuTitle {
+                text: "Help";
+                clicked => { help-menu.show({ x: 0px, y: self.height + 6px }); }
+                help-menu := ContextMenuArea {
+                    Menu {
+                        MenuItem {
+                            title: "Keyboard shortcuts";
+                            activated => { AppState.page = 5; }
+                        }
+                        MenuItem {
+                            title: "About easy diagnostics";
+                            activated => { AppState.page = 5; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Empty space: drag to move the window, double-click to maximize.
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 60px;
+            drag := TouchArea {
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                        AppState.drag-window();
+                    }
+                }
+                double-clicked => { AppState.toggle-maximize(); }
+            }
+            Text {
+                width: 100%;
+                horizontal-alignment: center;
+                text: AppState.backend-label != "" ? "easy diagnostics  ·  " + AppState.backend-label : "easy diagnostics";
+                color: Theme.faint;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+
+        // Connection, always at hand
+        HorizontalLayout {
+            spacing: 10px;
+            horizontal-stretch: 0;
+            padding-right: 10px;
+            VerticalLayout {
+                alignment: center;
+                StatePill { }
+            }
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    text: AppState.connected ? "Disconnect" : AppState.busy ? "Cancel" : "Connect";
+                    primary: !AppState.connected && !AppState.busy;
+                    enabled: AppState.connected || AppState.busy || AppState.backend-index == 0 || AppState.ports.length > 0;
+                    clicked => {
+                        if (AppState.connected || AppState.busy) {
+                            AppState.disconnect();
+                        } else {
+                            AppState.connect();
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    glyph: "🔔";
+                    active: AppState.notices-open;
+                    badge: AppState.unread;
+                    clicked => { AppState.toggle-notices(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                WorkspaceSwitch { }
+            }
+        }
+
+        // Window buttons
+        Rectangle {
+            width: 1px;
+            height: 24px;
+            y: (parent.height - self.height) / 2;
+            background: Theme.border;
+        }
+        HorizontalLayout {
+            horizontal-stretch: 0;
+            WindowButton {
+                glyph: "—";
+                clicked => { AppState.minimize(); }
+            }
+            WindowButton {
+                glyph: AppState.maximized ? "❐" : "☐";
+                clicked => { AppState.toggle-maximize(); }
+            }
+            WindowButton {
+                glyph: "✕";
+                hover-color: #c42b1c;
+                clicked => { AppState.quit(); }
+            }
+        }
+    }
+}
+
+// ---- Sidebar ------------------------------------------------------------
+
+component NavItem inherits Rectangle {
+    in property <string> glyph;
+    in property <string> text;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    in property <int> badge;
+    in property <color> badge-color: Theme.bad;
+    callback clicked;
+    height: 38px;
+    border-radius: Theme.radius-sm;
+    background: root.active ? Theme.accent-soft : (ta.has-hover && root.enabled ? Theme.surface-2 : transparent);
+    opacity: root.enabled ? 1.0 : 0.45;
+    animate background { duration: 120ms; }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if root.active: Rectangle {
+        x: 0px;
+        width: 3px;
+        height: 18px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 10px;
+        spacing: 12px;
+        Text {
+            text: root.glyph;
+            width: 18px;
+            color: root.active ? Theme.accent : Theme.muted;
+            font-size: 15px;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.text;
+            horizontal-stretch: 1;
+            color: root.active ? Theme.text : Theme.muted;
+            font-size: 13px;
+            font-weight: root.active ? 600 : 500;
+            vertical-alignment: center;
+        }
+        if root.badge > 0: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: max(20px, nav-badge.preferred-width + 12px);
+                height: 18px;
+                border-radius: 9px;
+                background: root.badge-color.with-alpha(0.18);
+                nav-badge := Text {
+                    text: root.badge;
+                    color: root.badge-color;
+                    font-size: 11px;
+                    font-weight: 700;
+                }
+            }
+        }
+    }
+}
+
+component NavSection inherits Text {
+    color: Theme.faint;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}
+
+export component Sidebar inherits Rectangle {
+    property <bool> advanced: AppState.workspace == Workspace.advanced;
+    width: 220px;
+    background: Theme.surface;
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: Theme.border;
+    }
+    VerticalLayout {
+        padding: 12px;
+        padding-top: 16px;
+        spacing: 3px;
+        NavSection {
+            text: "DIAGNOSTICS";
+        }
+        Rectangle { height: 4px; }
+        NavItem {
+            glyph: "⚡";
+            text: "Connection";
+            active: AppState.page == 0;
+            clicked => { AppState.page = 0; }
+        }
+        NavItem {
+            glyph: "🚗";
+            text: "Vehicle info";
+            active: AppState.page == 1;
+            clicked => { AppState.page = 1; }
+        }
+        NavItem {
+            glyph: "◔";
+            text: "Live data";
+            active: AppState.page == 2;
+            clicked => { AppState.page = 2; }
+        }
+        NavItem {
+            glyph: "⚠";
+            text: "Fault codes";
+            active: AppState.page == 7;
+            badge: AppState.dtcs.length;
+            clicked => { AppState.page = 7; }
+        }
+        NavItem {
+            glyph: "▤";
+            text: "Services guide";
+            active: AppState.page == 10;
+            badge: AppState.connected ? AppState.guide-count-supported : 0;
+            badge-color: Theme.good;
+            clicked => { AppState.page = 10; }
+        }
+        if root.advanced: Rectangle { height: 12px; }
+        if root.advanced: NavSection {
+            text: "ADVANCED";
+        }
+        if root.advanced: Rectangle { height: 4px; }
+        if root.advanced: NavItem {
+            glyph: "⌨";
+            text: "Modes & console";
+            active: AppState.page == 8;
+            clicked => { AppState.page = 8; }
+        }
+        if root.advanced: NavItem {
+            glyph: "⇄";
+            text: "Bus monitor";
+            active: AppState.page == 3;
+            badge: AppState.bus-errors;
+            badge-color: Theme.warn;
+            clicked => { AppState.page = 3; }
+        }
+        if root.advanced: NavItem {
+            glyph: "⚙";
+            text: "ECU simulator";
+            active: AppState.page == 4;
+            enabled: AppState.simulated;
+            clicked => { AppState.page = 4; }
+        }
+        Rectangle { }
+        NavItem {
+            glyph: "☰";
+            text: "Settings";
+            active: AppState.page == 9;
+            clicked => { AppState.page = 9; }
+        }
+        NavItem {
+            glyph: "ⓘ";
+            text: "About";
+            active: AppState.page == 5;
+            clicked => { AppState.page = 5; }
+        }
+    }
+}
+
+// ---- Notifications ------------------------------------------------------
+
+component NoticeCard inherits Rectangle {
+    in property <Notice> notice;
+    in property <bool> closable;
+    callback close;
+    border-radius: Theme.radius-sm;
+    background: Theme.surface-2;
+    border-width: 1px;
+    border-color: Theme.level-color(root.notice.level).with-alpha(0.45);
+    Rectangle {
+        x: 0px;
+        width: 4px;
+        height: parent.height;
+        border-radius: 2px;
+        background: Theme.level-color(root.notice.level);
+    }
+    HorizontalLayout {
+        padding: 12px;
+        padding-left: 16px;
+        spacing: 8px;
+        VerticalLayout {
+            spacing: 3px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.notice.title;
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.notice.time;
+                    color: Theme.faint;
+                    font-size: 11px;
+                    font-family: Theme.mono;
+                }
+            }
+            if root.notice.body != "": Text {
+                text: root.notice.body;
+                color: Theme.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+        if root.closable: Rectangle {
+            width: 22px;
+            height: 22px;
+            border-radius: 6px;
+            background: close-ta.has-hover ? Theme.surface-3 : transparent;
+            close-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.close(); }
+            }
+            Text {
+                text: "✕";
+                color: Theme.muted;
+                font-size: 11px;
+            }
+        }
+    }
+}
+
+// Drop-down from the bell: every notification of this run.
+export component NoticePanel inherits Rectangle {
+    width: 400px;
+    height: min(520px, layout.preferred-height);
+    border-radius: Theme.radius;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 28px;
+    drop-shadow-color: #000000a0;
+    TouchArea { } // keeps clicks inside the panel from closing it
+    layout := VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Notifications";
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            Button {
+                text: "Clear all";
+                enabled: AppState.notices.length > 0;
+                clicked => { AppState.clear-notices(); }
+            }
+        }
+        if AppState.notices.length == 0: Text {
+            text: "Nothing yet. New fault codes in the ECU's memory, lost connections and errors show up here.";
+            color: Theme.faint;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        if AppState.notices.length > 0: ListView {
+            min-height: min(440px, AppState.notices.length * 72px);
+            for n in AppState.notices: VerticalLayout {
+                padding-bottom: 8px;
+                NoticeCard {
+                    notice: n;
+                }
+            }
+        }
+    }
+}
+
+// Short-lived pop-ups in the top-right corner.
+export component PopupStack inherits VerticalLayout {
+    width: 360px;
+    spacing: 10px;
+    for n in AppState.popups: NoticeCard {
+        notice: n;
+        closable: true;
+        drop-shadow-blur: 20px;
+        drop-shadow-color: #00000090;
+        close => { AppState.dismiss-popup(n.id); }
+    }
+}

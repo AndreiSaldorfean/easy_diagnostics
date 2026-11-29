@@ -10,10 +10,15 @@
 //! | 0x03 | SERVICE     | libobd2_sid_t (u8)                                        |
 //! | 0x04 | DS2_RAW     | ecu address, payload...                                   |
 //! | 0x05 | DISCONNECT  | -                                                         |
+//! | 0x06 | READ_DTCS   | - (RESULT data: 3 bytes per code, mode $03 A, B, status)  |
+//! | 0x07 | CLEAR_DTCS  | -                                                         |
 //! | 0x81 | HELLO_ACK   | fw major, fw minor, protocol mask, service mask u16 LE, name |
 //! | 0x82 | RESULT      | response u16 LE, timeout u16 LE, data...                  |
 //! | 0x90 | FRAME_TAP   | dir (0 tx, 1 rx, 2 pulse), t_ms u32 LE, byte, rx error    |
 //! | 0x91 | LOG         | UTF-8 text                                                |
+//!
+//! Service mask bit n is `libobd2_sid_t` n; bit 15 ([`SERVICE_MASK_DTC`]) means
+//! the adapter can read and clear the fault memory.
 //!
 //! Every request gets exactly one HELLO_ACK or RESULT with the same `seq`.
 //! FRAME_TAP and LOG may arrive at any time (`seq` 0).
@@ -23,6 +28,9 @@ use crate::line::{Dir, RxError, TapEvent};
 use crate::{DiagError, ObdStatus, Result};
 use std::time::Duration;
 
+/// HELLO_ACK service-mask bit: READ_DTCS / CLEAR_DTCS are supported.
+pub const SERVICE_MASK_DTC: u16 = 1 << 15;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
     Hello,
@@ -30,6 +38,8 @@ pub enum Message {
     Service { sid: u8 },
     Ds2Raw { addr: u8, payload: Vec<u8> },
     Disconnect,
+    ReadDtcs,
+    ClearDtcs,
     HelloAck { fw: (u8, u8), protocols: u8, services: u16, name: String },
     Result { status: ObdStatus, data: Vec<u8> },
     FrameTap(TapEvent),
@@ -44,6 +54,8 @@ impl Message {
             Message::Service { .. } => 0x03,
             Message::Ds2Raw { .. } => 0x04,
             Message::Disconnect => 0x05,
+            Message::ReadDtcs => 0x06,
+            Message::ClearDtcs => 0x07,
             Message::HelloAck { .. } => 0x81,
             Message::Result { .. } => 0x82,
             Message::FrameTap(_) => 0x90,
@@ -55,7 +67,7 @@ impl Message {
     pub fn encode(&self, seq: u8) -> Vec<u8> {
         let mut p = vec![self.kind(), seq];
         match self {
-            Message::Hello | Message::Disconnect => {}
+            Message::Hello | Message::Disconnect | Message::ReadDtcs | Message::ClearDtcs => {}
             Message::Connect { protocol } => p.push(*protocol),
             Message::Service { sid } => p.push(*sid),
             Message::Ds2Raw { addr, payload } => {
@@ -125,6 +137,8 @@ impl Message {
                 Message::Ds2Raw { addr: b[0], payload: b[1..].to_vec() }
             }
             0x05 => Message::Disconnect,
+            0x06 => Message::ReadDtcs,
+            0x07 => Message::ClearDtcs,
             0x81 => {
                 need(5)?;
                 Message::HelloAck {
@@ -272,6 +286,8 @@ mod tests {
             Message::Connect { protocol: 1 },
             Message::Service { sid: 2 },
             Message::Ds2Raw { addr: 0x12, payload: vec![0x04, 0x00] },
+            Message::ReadDtcs,
+            Message::ClearDtcs,
             Message::HelloAck { fw: (0, 1), protocols: 3, services: 7, name: "stm32f4".into() },
             Message::Result { status: ObdStatus { response: 0x0301, timeout: 0 }, data: vec![0, 1, 0] },
             Message::FrameTap(TapEvent {
