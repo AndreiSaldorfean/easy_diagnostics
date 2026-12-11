@@ -1,114 +1,65 @@
-# easy_diagnostics
+<h1 align="center">Easy Diagnostics</h1>
+<p align="center">
+  Desktop OBD2 diagnostics with a built-in ECU simulator<br>
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="https://github.com/AndreiSaldorfean/easy_diagnostics/releases/latest">Latest release</a> ·
+  <a href="docs/development.md">Developer guide</a>
+</p>
 
-A modern desktop diagnostics app for **OBD2** and **BMW DS2**, built on
-[libOBD2](https://github.com/AndreiSaldorfean/libOBD2). Rust + [Slint](https://slint.dev).
+![Release](https://img.shields.io/github/v/release/AndreiSaldorfean/easy_diagnostics)
+![Stars](https://img.shields.io/github/stars/AndreiSaldorfean/easy_diagnostics)
+![Issues](https://img.shields.io/github/issues/AndreiSaldorfean/easy_diagnostics)
+![License](https://img.shields.io/github/license/AndreiSaldorfean/easy_diagnostics)
+![Last commit](https://img.shields.io/github/last-commit/AndreiSaldorfean/easy_diagnostics)
 
-> Status: OBD2 over ISO 9141-2 works end to end against libOBD2's ECU simulator
-> (VIN, calibration ID, live coolant temperature, fault-memory watch, bus monitor).
-> DS2 is next.
+> **v0.1.0 · Experimental** — Tested on Linux with the virtual ISO 9141-2 K-line. Physical adapters and vehicles remain unverified for this release.
 
-## Workspaces
+## 📌 Description
 
-Pick one at the top right (or **View** menu, Ctrl+1/2/3). Each step down shows more:
+**Easy Diagnostics** lets you explore what an engine controller reports, watch live readings and investigate fault codes. Start with the simulated ECU or connect a compatible USB serial K-line cable. The app uses [libOBD2](https://github.com/AndreiSaldorfean/libOBD2) for the diagnostic protocol and [Slint](https://slint.dev) for the Rust desktop interface.
 
-| Workspace | What you get |
-|---|---|
-| **Gauges** | Everything important on one screen: coolant gauge and history, check-engine lamp with the stored codes, VIN, link and poll rate. Live data starts by itself. |
-| **Normal** | Connection, vehicle info, live data, fault codes. |
-| **Advanced** | Adds diagnostic modes and a request console, the bus monitor and the ECU simulator, plus line options (K-line echo). |
+![Gauges showing simulated coolant temperature, history, fault memory and vehicle identification](docs/gauges.png)
 
-**Fault-memory watch:** on connect the app reads the ECU's fault codes once (the
-baseline), then checks again in the background (every 15 s by default). Any code
-that appears afterwards raises a notification (bell + pop-up) in every workspace.
-Real ECUs need libOBD2 support for OBD2 modes $03/$04/$07 (and the DS2 fault
-memory), which is next on the roadmap; until then the watch runs against the
-simulated ECU, and an adapter can serve it through the bridge's `READ_DTCS` /
-`CLEAR_DTCS` messages. Settings (**Settings → Preferences**, Ctrl+,) are saved to
-`~/.config/easy-diagnostics/settings.conf`.
+## 🚀 Features
 
-## Run it
+| Workspace | What you can do |
+| --- | --- |
+| **Gauges** | Watch coolant temperature and its history alongside fault memory and vehicle details. |
+| **Normal** | Connect, inspect vehicle information, view live data and manage trouble codes. |
+| **Advanced** | Browse the services guide, send requests, inspect bus traffic and control the simulator. |
 
-```bash
-git clone --recurse-submodules <this repo>   # or: git submodule update --init vendor/libOBD2
-cargo run --release -p easy-diagnostics
-```
+The **Services guide** shows which parameters libOBD2 can read and which ones the connected ECU reports supporting. Expand a card to see units, example readings and sensor locations. Use **Read** for a single value or **Graph** for supported numeric readings.
 
-Pick **Virtual K-line** and press **Connect**. No hardware needed: libOBD2's ECU
-simulator answers on the far end of an in-memory K-line, with real ISO 9141
-timing (the 5-baud init takes ~2.5 s, like on a car). Use the **ECU simulator**
-page to change what the ECU reports or to inject line faults.
+![Services guide showing supported PIDs returned by the simulated ECU](docs/guide.png)
 
-Build needs: Rust ≥ 1.85, a C compiler, libclang (for bindgen), and on Linux the
-usual Slint deps (fontconfig, xkbcommon, wayland/x11).
+## 📦 Building
 
-## USB serial K-line cables
-
-Pick **USB serial K-line**, choose the port (the list shows the chip, e.g.
-`/dev/ttyUSB0 · FTDI FT232R (0403:6001)`, and refreshes when you plug cables in or
-out) and press **Connect**. The driver works like libOBD2's `ports/host_serial`
-port: 10400 baud 8N1, 5-baud init by serial BREAK, K-line echo dropped after a
-5 ms settle, and low-latency mode on Linux so FTDI chips don't hold bytes for
-16 ms. If the cable is unplugged mid-session the app says so and goes offline.
-
-Your user needs access to the port (on most distros, the `dialout` group); the
-app warns when it can't open the selected port. To see what it detects:
-`cargo run -p diag-core --example ports`.
-
-## How it fits together
-
-```
- Slint UI (app/)                       never blocks, never knows the port
-   │  Command / Event channels
- Session (diag-core)                   one worker thread per backend
-   │  dyn DiagBackend
-   ├─ LocalLibBackend ── libOBD2 (C, in-process) ── trampoline ops ── dyn LineDriver
-   │                                                                  ├─ VirtualDuplex ⇄ VirtualEcu (libOBD2 ecu/ on a thread)
-   │                                                                  └─ SerialKLine (USB serial K-line: FTDI / CH340 / CP210x / PL2303)
-   └─ AdapterBackend ── bridge protocol (COBS + CRC16) ── ByteStream ── STM32 / ESP32 running libOBD2
-```
-
-- **libOBD2 ports pick UART/timer at compile time**, so the host app links *no*
-  `ports/*` code. It gives libOBD2 one set of `extern "C"` trampolines
-  (`crates/diag-core/src/line/ffi.rs`) that route to whichever `LineDriver` you
-  chose at run time. A new transport only has to implement `LineDriver`.
-- **Adapters** that run libOBD2 themselves speak the bridge protocol documented in
-  `crates/diag-core/src/bridge.rs`. `adapter::serve` is the reference
-  implementation of the adapter side; the tests run it over the virtual ECU.
-- The **bus monitor** works the same for every backend: local links tap the
-  trampolines, adapters stream `FRAME_TAP` messages.
-
-| Crate | What |
-|---|---|
-| `crates/libobd2-sys` | Compiles libOBD2 + its ECU simulator from `vendor/libOBD2` with `cc`, bindings via `bindgen` |
-| `crates/diag-core` | `DiagBackend`, line drivers, virtual ECU, bridge protocol, `Session` |
-| `app` | Slint UI (`app/ui/*.slint`) and the controller (`app/src`) |
-
-## Tests
+Use current stable Rust (1.92 or newer), a C11 compiler, libclang and a Linux desktop with X11 or Wayland. On Ubuntu, install the native build dependencies with
 
 ```bash
-cargo test --workspace
+sudo apt install build-essential pkg-config libclang-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev
 ```
 
-`crates/diag-core/tests/backends.rs` runs one behaviour suite against every
-backend: the virtual line (with and without K-line echo) and an adapter whose far
-end serves the virtual ECU. With hardware attached:
+Clone the project and fetch the pinned libOBD2 revision over HTTPS.
 
 ```bash
-DIAG_TEST_SERIAL=/dev/ttyUSB0  cargo test -p diag-core --test backends hardware_serial_kline
-DIAG_TEST_ADAPTER=/dev/ttyACM0 cargo test -p diag-core --test backends hardware_adapter
+git clone https://github.com/AndreiSaldorfean/easy_diagnostics.git
+cd easy_diagnostics
+git submodule update --init vendor/libOBD2
+cargo run --release --locked -p easy-diagnostics
 ```
 
-`EASYDIAG_SNAPSHOT_DIR=/some/dir cargo run -p easy-diagnostics` runs a scripted
-tour against the virtual ECU and saves a screenshot (PPM) of every page.
+For an archive with libOBD2 included, download **easy-diagnostics-0.1.0.tar.gz** from [v0.1.0](https://github.com/AndreiSaldorfean/easy_diagnostics/releases/tag/v0.1.0). Extract it and run the Cargo command inside the extracted folder. GitHub’s automatic source archives omit submodules.
 
-## Roadmap
+## ⚡ Try it without hardware
 
-1. ~~Workspace, FFI, port-agnostic backends, virtual ECU~~
-2. ~~OBD2 end to end, UI shell, bus monitor~~
-3. ~~Workspaces (Gauges / Normal / Advanced), settings, notifications, fault-memory watch~~
-4. Fault codes in libOBD2: OBD2 modes $03/$04/$07, so the watch works on real ECUs
-5. BMW DS2 datalink in libOBD2 + DS2 ECU simulator + DS2 pages (ident, fault memory, raw console)
-6. Bridge firmware in libOBD2 (`include/bridge_proto.h`), first on `examples/stm32f4` over USB CDC
-7. More PIDs in libOBD2
+1. Select **Virtual K-line** and press **Connect**. Allow a few seconds for the handshake.
+2. Switch to **Gauges** to watch the simulated engine warm up.
+3. In **Advanced → ECU simulator**, add a fault code such as `P0420`.
+4. Wait for the next fault check (15 seconds by default), then open **Fault codes** to inspect the new entry.
 
-Built with Slint under its royalty-free desktop license (attribution on the About page).
+For USB serial setup, architecture and tests, see the [developer guide](docs/development.md).
+
+## 📄 License
+
+Project code is available under the [MIT license](LICENSE). The app uses Slint under its royalty-free desktop license, with attribution on the About page.

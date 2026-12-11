@@ -1,8 +1,9 @@
 [package]
 name = "easy-diagnostics"
-description = "Modern OBD2 / BMW DS2 diagnostics UI on top of libOBD2"
+description = "Desktop OBD2 diagnostics and ECU simulation with libOBD2"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [[bin]]
