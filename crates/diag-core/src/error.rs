@@ -54,7 +54,7 @@ impl ObdStatus {
     /// The ECU answered, but refused the request (negative response, or an
     /// answer for something else): it does not support it.
     pub fn is_refusal(&self) -> bool {
-        matches!(self.response, st::NOT_SUPPORTED | st::ERR_COMM_ECU_RESPONSE_7F)
+        matches!(self.response, st::NOT_SUPPORTED | st::ERR_COMM_ECU_RESPONSE_7F | st::SRV_NOT_SUPPORTED_BY_ECU)
     }
 
     /// The code worth showing: the response error, or the timeout when there is none.
@@ -94,6 +94,8 @@ pub fn describe(code: u16) -> &'static str {
         st::ERR_TIMEOUT_MAX => "no answer in time",
         st::ERR_TIMEOUT_MIN => "answer came too early",
         st::ERR_INVALID_PARAM => "invalid parameter",
+        st::SRV_NOT_SUPPORTED_BY_ECU => "not supported by the ECU (not in its supported PIDs)",
+        st::ERR_NOT_INITIALIZED => "not connected (libOBD2 not initialised)",
         st::ERR_5BAUD_WRONG_SYNC_BYTE => "5-baud init: wrong sync byte",
         st::ERR_5BAUD_WRONG_INV_ADDR => "5-baud init: wrong inverted address",
         st::ERR_5BAUD_WRONG_KEYBYTES => "5-baud init: unknown key bytes",
@@ -126,6 +128,7 @@ pub fn describe(code: u16) -> &'static str {
         st::ERR_TMR_START_FAILED => "timer start failed",
         st::ERR_TMR_STOP_FAILED => "timer stop failed",
         st::ERR_APP_TOO_MANY_MSGS => "ECU announced more messages than fit",
+        st::ERR_APP_SHORT_MSG => "answer is missing data bytes",
         _ => "unknown libOBD2 status",
     }
 }

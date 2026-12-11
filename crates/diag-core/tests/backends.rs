@@ -20,7 +20,7 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// VIN the ECU simulator answers with (`ecu/app/ecu_libobd2_service_requests.h`).
-const SIM_VIN: &str = "75267537528667";
+const SIM_VIN: &str = "WVWZZZ1JZXW000001";
 
 fn suite(name: &str, mut b: Box<dyn DiagBackend>, simulated: bool) {
     let frames: Arc<Mutex<Vec<TapEvent>>> = Arc::default();
@@ -204,9 +204,11 @@ fn overheating_sets_p0217() {
         s.warmup = false;
         s.coolant_c = 121.0;
     });
+    // Like a real ECU, the simulator stores the code as soon as it is hot, whoever asks:
+    // libOBD2's init already sends requests (the supported PIDs).
     b.connect(Protocol::Iso9141).unwrap();
-    assert!(b.read_dtcs().unwrap().is_empty());
-    b.request(Service::CoolantTemp).unwrap();
+    let temp = b.request(Service::CoolantTemp).unwrap();
+    assert_eq!(temp, diag_core::Value::Number { value: 121.0, unit: "°C" });
     assert_eq!(b.read_dtcs().unwrap(), vec![Dtc::new("P0217", DtcStatus::Stored)]);
 }
 
@@ -251,4 +253,25 @@ fn session_watch_reports_new_fault_codes() {
     };
     assert!(list.is_empty());
     assert_eq!(cleared.len(), 2);
+}
+
+#[test]
+fn car_support_and_any_libobd2_service() {
+    let _g = serial();
+    let mut b = backend::open(&BackendConfig::Virtual { echo: false }).unwrap();
+    assert!(b.car_support().is_none(), "nothing known before connecting");
+    b.connect(Protocol::Iso9141).unwrap();
+
+    let cs = b.car_support().expect("libOBD2 read the supported PIDs at init");
+    assert_eq!(cs.get(0x01, 0x00), Some(true), "$01 answered");
+    assert_eq!(cs.get(0x01, 0x05), Some(true), "coolant listed");
+    assert_eq!(cs.get(0x01, 0x0C), Some(true), "rpm listed");
+    assert_eq!(cs.get(0x03, 0x00), None, "$03 has no PIDs supported");
+
+    let rpm = diag_core::obd::by_name("OBD_GET_ENGINE_RPM").unwrap();
+    let v = b.request(Service::Sid(rpm.sid)).unwrap();
+    assert!(matches!(v, diag_core::Value::Number { unit: "rpm", .. }), "{v:?}");
+    let pids = diag_core::obd::by_name("OBD_GET_PIDS_SUPPORTED_01_20").unwrap();
+    let diag_core::Value::Text(list) = b.request(Service::Sid(pids.sid)).unwrap() else { panic!("bitmap is text") };
+    assert!(list.contains("$05") && list.contains("$0C"), "{list}");
 }

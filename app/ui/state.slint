@@ -54,6 +54,8 @@ export struct GuideEntry {
     is-header: bool,     // a group header: group, count, count-supported, collapsed are set
     count: int,          // header: cards in the group (after the filter)
     count-supported: int,
+    count-lib: int,      // header: cards libOBD2 has a service for
+    count-car: int,      // header: cards the car lists
     collapsed: bool,
     index: int,          // card: position in the guide, passed back to guide-read / guide-graph
     code: string,        // "PID $05", "SID $09"
@@ -70,7 +72,10 @@ export struct GuideEntry {
     note: string,        // "On your M52TU", may be empty
     map: image,
     has-map: bool,       // false: image comes later
-    supported: bool,
+    supported: bool,     // lib and car
+    lib: bool,           // libOBD2 has a service for it
+    car: int,            // 0 the car does not list it, 1 unknown, 2 the car lists it
+    usable: bool,        // not ruled out: lib and the car not known to lack it (else greyed out)
     support-note: string,
     can-read: bool,
     can-graph: bool,
@@ -187,9 +192,11 @@ export global AppState {
 
     // ---- Services guide ----------------------------------------------
     in property <[GuideEntry]> guide: [];           // after the filter
-    in-out property <int> guide-filter: 0;          // 0 all, 1 supported, 2 not supported
+    in-out property <int> guide-filter: 0;          // 0 all, 1 supported, 2 not supported, 3 lib, 4 car
     in property <int> guide-count-all: 0;
     in property <int> guide-count-supported: 0;
+    in property <int> guide-count-lib: 0;
+    in property <int> guide-count-car: 0;
     in property <string> guide-graph-line: "";
     in property <string> guide-graph-area: "";
     in property <string> guide-graph-span: "";

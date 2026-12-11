@@ -15,10 +15,11 @@ pub mod dtc;
 pub mod error;
 pub mod line;
 pub mod local;
+pub mod obd;
 pub mod session;
 pub mod sim;
 
-pub use backend::{BackendConfig, Capabilities, ConnectInfo, DiagBackend, Protocol, Service, Value};
+pub use backend::{BackendConfig, Capabilities, CarSupport, ConnectInfo, DiagBackend, Protocol, Service, Value};
 pub use dtc::{Dtc, DtcStatus};
 pub use error::{DiagError, ObdStatus, Result};
 pub use session::{ConnState, Event, Session};

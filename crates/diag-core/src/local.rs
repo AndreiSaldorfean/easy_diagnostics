@@ -1,17 +1,22 @@
 //! libOBD2 running in this process, on any [`LineDriver`].
 
-use crate::backend::{Capabilities, ConnectInfo, DiagBackend, Protocol, Service, Value};
+use crate::backend::{Capabilities, CarSupport, ConnectInfo, DiagBackend, Protocol, Service, Value};
 use crate::line::ffi::{Link, Role};
 use crate::line::{FrameTap, LineDriver};
 use crate::sim::SimControls;
-use crate::dtc::Dtc;
+use crate::dtc::{Dtc, DtcStatus};
 use crate::{DiagError, ObdStatus, Result};
 use libobd2_sys as sys;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Response buffer for `LibOBD2_RequestService` (VIN/CALID are the longest at ~32 bytes).
 const RESPONSE_CAP: usize = 128;
+
+/// Keep-alive after this much silence: under the 5 s P3 max with room for a
+/// request that is already slow.
+const KEEP_ALIVE_AFTER: Duration = Duration::from_secs(4);
 
 /// Something on the far end of the line that has to follow the tester's
 /// connection, like a simulated ECU.
@@ -68,14 +73,30 @@ impl LocalLibBackend {
     }
 }
 
+impl LocalLibBackend {
+    /// Runs one libOBD2 service and returns the value it wrote, undecoded.
+    fn request_raw(&mut self, sid: u32) -> Result<Vec<u8>> {
+        if self.connected.is_none() {
+            return Err(DiagError::NotConnected);
+        }
+        let mut buf = [0u8; RESPONSE_CAP];
+        let mut len: usize = 0;
+        // SAFETY: buf holds more than any decoded libOBD2 response (128 bytes).
+        let status = ObdStatus::from(unsafe { sys::LibOBD2_RequestService(self.link.ctx(), sid, buf.as_mut_ptr(), &mut len) });
+        self.finish(status)?;
+        Ok(buf[..len.min(RESPONSE_CAP)].to_vec())
+    }
+}
+
 impl DiagBackend for LocalLibBackend {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             backend: format!("{} · {}", self.label, self.link.driver_name()),
             protocols: vec![Protocol::Iso9141],
             services: Service::ALL.to_vec(),
+            all_services: true,
             ds2_raw: false,
-            dtcs: self.sim().is_some(),
+            dtcs: true,
             simulated: self.peer.is_some(),
         }
     }
@@ -99,47 +120,76 @@ impl DiagBackend for LocalLibBackend {
     }
 
     fn request(&mut self, service: Service) -> Result<Value> {
-        if self.connected.is_none() {
-            return Err(DiagError::NotConnected);
-        }
-        let mut buf = [0u8; RESPONSE_CAP];
-        let mut len: usize = 0;
-        // SAFETY: buf holds more than any decoded libOBD2 response.
-        let status = ObdStatus::from(unsafe {
-            sys::LibOBD2_RequestService(self.link.ctx(), service.sid(), buf.as_mut_ptr(), &mut len)
-        });
-        self.finish(status)?;
-        service.decode(&buf[..len.min(RESPONSE_CAP)])
+        let raw = self.request_raw(service.sid())?;
+        service.decode(&raw)
     }
 
-    // libOBD2 cannot read the fault memory yet (no mode $03/$04/$07), so these
-    // only work against the simulated ECU, whose fault memory is read directly,
-    // without bus traffic. Real ECUs go through libOBD2 once it supports them.
+    fn car_support(&mut self) -> Option<CarSupport> {
+        self.connected?;
+        let mut cs = CarSupport::default();
+        for sid in [0x01u8, 0x02, 0x05, 0x06, 0x08, 0x09] {
+            for pid in 0..=255u8 {
+                // SAFETY: reads the bitmaps LibOBD2_Init stored; no I/O.
+                let yes = unsafe { sys::LibOBD2_IsPidSupportedByEcu(sid, pid) };
+                cs.set(sid, pid, yes);
+            }
+        }
+        Some(cs)
+    }
+
+    fn keep_alive_period(&self) -> Option<Duration> {
+        Some(KEEP_ALIVE_AFTER)
+    }
+
+    // "PIDs supported $01-$20" is the one request every OBD2 ECU must answer.
+    fn keep_alive(&mut self) -> Result<()> {
+        self.request_raw(sys::libobd2_sid_t::OBD_GET_PIDS_SUPPORTED_01_20).map(|_| ())
+    }
+
+    // The simulated ECU keeps its fault memory on the Rust side (the Simulator
+    // page edits it), so it is read directly; a real ECU goes through libOBD2.
     fn read_dtcs(&mut self) -> Result<Vec<Dtc>> {
         if self.connected.is_none() {
             return Err(DiagError::NotConnected);
         }
-        match self.sim() {
-            Some(sim) if sim.get().online => Ok(sim.get().dtcs),
-            Some(_) => Err(DiagError::Obd(ObdStatus {
-                response: sys::status::ERR_COMM_P2_TIMEOUT_MAX_TESTER_ECU,
-                timeout: 0,
-            })),
-            None => Err(DiagError::Unsupported(crate::backend::NO_DTC_SUPPORT.into())),
+        if let Some(sim) = self.sim() {
+            return if sim.get().online {
+                Ok(sim.get().dtcs)
+            } else {
+                Err(DiagError::Obd(ObdStatus { response: sys::status::ERR_COMM_P2_TIMEOUT_MAX_TESTER_ECU, timeout: 0 }))
+            };
         }
+        use sys::libobd2_sid_t as s;
+        let mut out = Vec::new();
+        for (sid, status) in [
+            (s::OBD_GET_STORED_DTCS, DtcStatus::Stored),
+            (s::OBD_GET_PENDING_DTCS, DtcStatus::Pending),
+            (s::OBD_GET_PERMANENT_DTCS, DtcStatus::Permanent),
+        ] {
+            match self.request_raw(sid) {
+                Ok(raw) => out.extend(
+                    raw.chunks_exact(2)
+                        .map(|c| u16::from_ne_bytes([c[0], c[1]]))
+                        .filter(|w| *w != 0)
+                        .map(|w| Dtc::from_obd_bytes((w >> 8) as u8, w as u8, status)),
+                ),
+                // Pending and permanent codes are optional: an ECU without them stays silent.
+                Err(e) if status != DtcStatus::Stored && !matches!(e, DiagError::Io(_) | DiagError::Cancelled) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(out)
     }
 
     fn clear_dtcs(&mut self) -> Result<()> {
         if self.connected.is_none() {
             return Err(DiagError::NotConnected);
         }
-        match self.sim() {
-            Some(sim) => {
-                sim.update(|s| s.dtcs.clear());
-                Ok(())
-            }
-            None => Err(DiagError::Unsupported(crate::backend::NO_DTC_SUPPORT.into())),
+        if let Some(sim) = self.sim() {
+            sim.update(|s| s.dtcs.clear());
+            return Ok(());
         }
+        self.request_raw(sys::libobd2_sid_t::OBD_CLEAR_DTCS).map(|_| ())
     }
 
     fn disconnect(&mut self) -> Result<()> {

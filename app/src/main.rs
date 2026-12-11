@@ -57,6 +57,7 @@ fn obd_request(s: Service) -> &'static str {
         Service::Vin => "$09 $02",
         Service::CalId => "$09 $04",
         Service::CoolantTemp => "$01 $05",
+        Service::Sid(_) => "libOBD2",
     }
 }
 
@@ -72,6 +73,26 @@ struct GuideRuntime {
     pending: bool,
     /// The ECU refused one of the entry's requests on this connection.
     refused: bool,
+}
+
+/// Where a guide card stands on this connection.
+struct GuideStatus {
+    /// libOBD2 has a service or request function for it.
+    lib: bool,
+    /// The car lists it in its "PIDs supported" answers; `None` when unknown.
+    car: Option<bool>,
+    /// The Read button works through this backend.
+    readable: bool,
+    /// Lib and car both: the parameter can be used.
+    supported: bool,
+    note: String,
+}
+
+impl GuideStatus {
+    /// Read and Graph may be pressed: the backend can request it and the car does not refuse it.
+    fn can_use(&self) -> bool {
+        self.readable && self.car != Some(false)
+    }
 }
 
 /// What the console is waiting for.
@@ -118,6 +139,8 @@ struct Controller {
     guide: Rc<VecModel<GuideEntry>>,
     guide_maps: Vec<Option<Image>>,
     guide_rt: Vec<GuideRuntime>,
+    /// What the car listed in its "PIDs supported" answers, from the last connect.
+    car_support: Option<diag_core::CarSupport>,
     /// Labels of the collapsed SID groups.
     guide_collapsed: BTreeSet<String>,
     /// The entry being graphed, and its history.
@@ -189,6 +212,7 @@ impl Controller {
             guide_maps: Controller::guide_maps(),
             guide_rt: guide::entries().iter().map(|_| GuideRuntime::default()).collect(),
             guide_collapsed: guide::entries().iter().map(|e| e.group.clone()).collect(),
+            car_support: None,
             graph: None,
             graph_hist: history::History::new(120.0),
         };
@@ -529,6 +553,8 @@ impl Controller {
             }
         }
         self.apply_sim();
+        self.car_support = None;
+        self.build_guide();
         self.info(format!("Connecting with {protocol} via {}", cfg.label()));
         if let Some(s) = &self.session {
             s.send(Command::Connect(protocol));
@@ -776,36 +802,63 @@ impl Controller {
             .collect()
     }
 
-    /// Whether this connection can read card `i`, and why (shown under the title).
-    fn guide_support(&self, i: usize) -> (bool, String) {
+    /// Lib, car and Read status of card `i`, and a line saying why.
+    fn guide_status(&self, i: usize) -> GuideStatus {
         let e = &guide::entries()[i];
-        if self.guide_rt[i].refused {
-            return (false, "The ECU refused this request on this connection.".into());
-        }
-        let backend = self.caps.as_ref().map(|c| c.backend.as_str()).unwrap_or("This backend");
-        let ready = if self.connected { "Press Read for the current value." } else { "Connect to read it from the ECU." };
-        // Before the first connect there is no backend yet: assume what every backend has.
-        match e.read {
-            guide::Read::None => (false, "libOBD2 in this build cannot request it yet.".into()),
-            guide::Read::Service(s) => match &self.caps {
-                Some(c) if !c.services.contains(&s) => (false, format!("{backend} cannot request {} yet.", s.label())),
-                _ => (true, format!("Read by libOBD2. {ready}")),
+        let rt = &self.guide_rt[i];
+        let lib = e.in_lib();
+        let car = if rt.refused {
+            Some(false)
+        } else {
+            match e.probe() {
+                guide::Probe::Pid(sid, pid) => self.car_support.as_ref().and_then(|c| c.get(sid, pid)),
+                guide::Probe::AnyOf(sid, lo, hi) => {
+                    self.car_support.as_ref().and_then(|c| c.get(sid, 0)).map(|_| {
+                        (lo..=hi).any(|p| self.car_support.as_ref().and_then(|c| c.get(sid, p)) == Some(true))
+                    })
+                }
+                // No "PIDs supported" to check: libOBD2 treats these services as supported.
+                guide::Probe::None => self.car_support.as_ref().map(|_| true),
+            }
+        };
+        // Before the first connect there is no backend yet: assume in-process libOBD2.
+        let readable = match e.action() {
+            guide::Read::Service(s) => self
+                .caps
+                .as_ref()
+                .is_none_or(|c| c.services.contains(&s) || (matches!(s, Service::Sid(_)) && c.all_services)),
+            guide::Read::Dtcs(_) => self.caps.as_ref().is_none_or(|c| c.dtcs),
+            guide::Read::None | guide::Read::ClearDtcs => false,
+        };
+        let supported = lib && car == Some(true);
+
+        let lib_note = if lib { format!("libOBD2: {}.", e.api) } else { "libOBD2 has no service for it yet.".to_string() };
+        let car_note = match (car, rt.refused) {
+            (_, true) => "The car refused it on this connection.".to_string(),
+            (Some(true), _) => "The car lists it.".to_string(),
+            (Some(false), _) => match e.probe() {
+                guide::Probe::Pid(sid, pid) if pid != 0 => {
+                    format!("The car does not list it (SID ${sid:02X} PIDs supported ${:02X}).", (pid - 1) & 0xE0)
+                }
+                _ => "The car does not answer this service.".to_string(),
             },
-            guide::Read::Dtcs(_) => match &self.caps {
-                Some(c) if !c.dtcs => (false, format!("{backend} cannot read the fault memory yet.")),
-                _ => (true, format!("Read from the fault memory. {ready}")),
-            },
-            guide::Read::ClearDtcs => match &self.caps {
-                Some(c) if !c.dtcs => (false, format!("{backend} cannot clear the fault memory yet.")),
-                _ => (true, "Clear the codes from the Fault codes page.".into()),
-            },
-        }
+            (None, _) if self.connected => "This backend cannot tell what the car supports.".to_string(),
+            (None, _) => "Connect to see whether the car has it.".to_string(),
+        };
+        let read_note = match e.action() {
+            guide::Read::ClearDtcs => " Clear the codes from the Fault codes page.",
+            _ if supported && readable && self.connected => " Press Read for the current value.",
+            _ if lib && !readable && e.action() != guide::Read::None => " This backend cannot request it yet.",
+            _ if lib && e.action() == guide::Read::None => " Read from here comes later (test results need a test ID).",
+            _ => "",
+        };
+        GuideStatus { lib, car, readable, supported, note: format!("{lib_note} {car_note}{read_note}") }
     }
 
     fn guide_row(&self, i: usize) -> GuideEntry {
         let e = &guide::entries()[i];
         let rt = &self.guide_rt[i];
-        let (supported, support_note) = self.guide_support(i);
+        let st = self.guide_status(i);
         let map = &self.guide_maps[i];
         let (value, failed) = match &rt.failed {
             Some(why) => (why.clone(), true),
@@ -827,9 +880,16 @@ impl Controller {
             note: e.note.as_str().into(),
             map: map.clone().unwrap_or_default(),
             has_map: map.is_some(),
-            supported,
-            support_note: support_note.into(),
-            can_read: matches!(e.read, guide::Read::Service(_) | guide::Read::Dtcs(_)),
+            supported: st.supported,
+            lib: st.lib,
+            car: match st.car {
+                Some(true) => 2,
+                Some(false) => 0,
+                None => 1,
+            },
+            usable: st.lib && st.car != Some(false),
+            support_note: st.note.into(),
+            can_read: st.readable && st.car != Some(false),
             can_graph: e.graphable(),
             value: value.into(),
             value_at: rt.value_at.clone().into(),
@@ -845,7 +905,8 @@ impl Controller {
     fn build_guide(&mut self) {
         let all = guide::entries();
         let filter = self.ui.upgrade().map(|ui| ui.global::<AppState>().get_guide_filter()).unwrap_or(0);
-        let supported: Vec<bool> = (0..all.len()).map(|i| self.guide_support(i).0).collect();
+        let status: Vec<GuideStatus> = (0..all.len()).map(|i| self.guide_status(i)).collect();
+        let supported: Vec<bool> = status.iter().map(|s| s.supported).collect();
         let mut groups: Vec<&str> = Vec::new();
         for e in all {
             if !groups.contains(&e.group.as_str()) {
@@ -860,6 +921,8 @@ impl Controller {
                 .filter(|&i| match filter {
                     1 => supported[i],
                     2 => !supported[i],
+                    3 => status[i].lib,
+                    4 => status[i].car == Some(true),
                     _ => true,
                 })
                 .collect();
@@ -872,6 +935,8 @@ impl Controller {
                 group: group.into(),
                 count: cards.len() as i32,
                 count_supported: cards.iter().filter(|&&i| supported[i]).count() as i32,
+                count_lib: cards.iter().filter(|&&i| status[i].lib).count() as i32,
+                count_car: cards.iter().filter(|&&i| status[i].car == Some(true)).count() as i32,
                 collapsed,
                 index: -1,
                 ..Default::default()
@@ -885,6 +950,8 @@ impl Controller {
         self.with_state(|s| {
             s.set_guide_count_all(all.len() as i32);
             s.set_guide_count_supported(n_supported);
+            s.set_guide_count_lib(status.iter().filter(|s| s.lib).count() as i32);
+            s.set_guide_count_car(status.iter().filter(|s| s.car == Some(true)).count() as i32);
         });
     }
 
@@ -907,7 +974,7 @@ impl Controller {
         for row in 0..self.guide.row_count() {
             let Some(old) = self.guide.row_data(row).filter(|r| !r.is_header) else { continue };
             let new = self.guide_row(old.index as usize);
-            rebuild |= new.supported != old.supported;
+            rebuild |= new.supported != old.supported || new.car != old.car;
             if new != old {
                 self.guide.set_row_data(row, new);
             }
@@ -924,10 +991,10 @@ impl Controller {
     fn guide_read(&mut self, index: i32) {
         let i = index as usize;
         let Some(e) = guide::entries().get(i) else { return };
-        if self.session.is_none() || !self.connected || !self.guide_support(i).0 {
+        if self.session.is_none() || !self.connected || !self.guide_status(i).can_use() {
             return;
         }
-        match e.read {
+        match e.action() {
             guide::Read::Service(Service::Vin) => self.read_info(), // keeps the Vehicle info page in step
             guide::Read::Service(svc) => {
                 if let Some(s) = &self.session {
@@ -947,7 +1014,7 @@ impl Controller {
         let Some(e) = guide::entries().get(i) else { return };
         if self.graph == Some(i) {
             self.graph = None;
-        } else if self.connected && e.graphable() && self.guide_support(i).0 {
+        } else if self.connected && e.graphable() && self.guide_status(i).can_use() {
             self.graph = Some(i);
             self.graph_hist.clear();
             self.with_state(|s| {
@@ -1007,7 +1074,7 @@ impl Controller {
     /// The fault memory was read (by the guide, the Fault codes page or the watch).
     fn guide_dtcs(&mut self, list: &[Dtc]) {
         for (i, e) in guide::entries().iter().enumerate() {
-            let guide::Read::Dtcs(status) = e.read else { continue };
+            let guide::Read::Dtcs(status) = e.action() else { continue };
             let codes: Vec<&str> = list.iter().filter(|d| d.status == status).map(|d| d.code.as_str()).collect();
             let rt = &mut self.guide_rt[i];
             rt.value = if codes.is_empty() { "No codes".into() } else { codes.join("  ") };
@@ -1028,7 +1095,7 @@ impl Controller {
         };
         let mut changed = false;
         for (i, e) in guide::entries().iter().enumerate() {
-            let matches = match (service, e.read) {
+            let matches = match (service, e.action()) {
                 (Some(s), guide::Read::Service(es)) => s == es,
                 (None, guide::Read::Dtcs(_)) => true,
                 _ => false,
@@ -1210,6 +1277,14 @@ impl Controller {
                 self.info(format!("DS2 {} → {}", bus::hex(&request), bus::hex(&response)));
             }
             Event::Dtcs { list, new, cleared, baseline, .. } => self.on_dtcs(list, new, cleared, baseline),
+            Event::CarSupport(cs) => {
+                if let Some(c) = &cs {
+                    let n = (0..=255u8).filter(|&p| p != 0 && c.get(0x01, p) == Some(true)).count();
+                    self.info(format!("The car lists {n} current-data PIDs"));
+                }
+                self.car_support = cs;
+                self.build_guide();
+            }
             Event::DtcsUnavailable(why) => {
                 self.guide_error(None, &DiagError::Unsupported(why.clone()));
                 self.with_state(|s| s.set_dtc_reading(false));
@@ -1225,8 +1300,16 @@ impl Controller {
     }
 
     fn on_error(&mut self, context: String, error: DiagError) {
-        if let Some(svc) = Service::ALL.into_iter().find(|s| s.label() == context) {
+        let any_service = Service::ALL
+            .into_iter()
+            .find(|s| s.label() == context)
+            .or_else(|| diag_core::obd::by_name(&context).map(|i| Service::Sid(i.sid)));
+        if let Some(svc) = any_service {
             self.guide_error(Some(svc), &error);
+        }
+        if any_service.is_some_and(|s| matches!(s, Service::Sid(_))) {
+            // Shown on its card; the log would fill up while a graph polls.
+            return;
         }
         if context == "Fault codes" {
             self.guide_error(None, &error);
@@ -1384,6 +1467,7 @@ impl Controller {
                     }
                 });
             }
+            (Service::Sid(_), _) => {} // shown on its card
             _ => self.info(format!("{service}: {value}")),
         }
     }

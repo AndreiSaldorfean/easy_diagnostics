@@ -174,6 +174,7 @@ impl<T: ByteStream> DiagBackend for AdapterBackend<T> {
                 backend: format!("{} v{}.{} on {}", i.name, i.fw.0, i.fw.1, self.label),
                 protocols: i.protocols.clone(),
                 services: i.services.clone(),
+                all_services: false,
                 ds2_raw: i.protocols.contains(&Protocol::Ds2),
                 dtcs: i.dtcs,
                 simulated: false,
@@ -183,6 +184,7 @@ impl<T: ByteStream> DiagBackend for AdapterBackend<T> {
                 backend: format!("Adapter on {}", self.label),
                 protocols: Protocol::ALL.to_vec(),
                 services: Service::ALL.to_vec(),
+                all_services: false,
                 ds2_raw: true,
                 dtcs: true,
                 simulated: false,
@@ -313,10 +315,24 @@ fn to_wire(r: Result<Vec<u8>>) -> (ObdStatus, Vec<u8>) {
 }
 
 /// The bytes libOBD2 would have returned for a decoded value.
+/// Back into libOBD2's response layout, so `Service::decode` reads it on the other side.
 fn encode_value(service: Service, v: &Value) -> Vec<u8> {
     match (service, v) {
+        // char[20]: 3 pad bytes, then the VIN.
+        (Service::Vin, Value::Text(s)) => [&[0u8; 3][..], s.as_bytes()].concat(),
+        // char[16 * n]: one $00-padded slot per calibration ID.
+        (Service::CalId, Value::Text(s)) => s
+            .split(", ")
+            .flat_map(|id| {
+                let mut slot = [0u8; 16];
+                let b = id.as_bytes();
+                slot[..b.len().min(16)].copy_from_slice(&b[..b.len().min(16)]);
+                slot
+            })
+            .collect(),
         (_, Value::Text(s)) => s.as_bytes().to_vec(),
-        (_, Value::Number { value, .. }) => vec![(*value as i16) as u8],
+        // int16_t, host byte order.
+        (_, Value::Number { value, .. }) => (value.round() as i16).to_ne_bytes().to_vec(),
     }
 }
 

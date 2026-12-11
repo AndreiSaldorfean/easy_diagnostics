@@ -41,6 +41,35 @@ component FilterChip inherits Rectangle {
     }
 }
 
+// Compact yes / no / unknown badge: "Lib ✓", "Car ?".
+component StatusBadge inherits Rectangle {
+    in property <string> label;
+    in property <int> state;    // 0 no, 1 unknown, 2 yes
+    property <color> tone: root.state == 2 ? Theme.good : root.state == 0 ? Theme.bad : Theme.faint;
+    height: 26px;
+    width: badge-row.preferred-width + 18px;
+    border-radius: 13px;
+    background: root.tone.with-alpha(0.14);
+    badge-row := HorizontalLayout {
+        alignment: center;
+        spacing: 5px;
+        Text {
+            text: root.label;
+            color: Theme.muted;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.state == 2 ? "✓" : root.state == 0 ? "✗" : "?";
+            color: root.tone;
+            font-size: 13px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+}
+
 // One "Label. text" line of the quick reference.
 component Field inherits VerticalLayout {
     in property <string> label;
@@ -70,14 +99,15 @@ component Paper inherits Rectangle {
 
 component EntryCard inherits Rectangle {
     in property <GuideEntry> entry;
-    property <bool> live: AppState.connected && root.entry.supported;
+    property <bool> live: AppState.connected;
 
     background: Theme.surface;
     border-radius: Theme.radius;
     border-width: 1px;
     border-color: root.entry.graphing ? Theme.accent : Theme.border;
-    // Not supported: still readable as documentation, but clearly set back.
-    opacity: root.entry.supported ? 1.0 : 0.55;
+    // Ruled out (no libOBD2 service, or the car does not list it): still readable
+    // as documentation, but clearly set back.
+    opacity: root.entry.usable ? 1.0 : 0.55;
 
     VerticalLayout {
         padding: 18px;
@@ -115,6 +145,16 @@ component EntryCard inherits Rectangle {
             }
             VerticalLayout {
                 alignment: start;
+                horizontal-stretch: 0;
+                StatusBadge { label: "Lib"; state: root.entry.lib ? 2 : 0; }
+            }
+            VerticalLayout {
+                alignment: start;
+                horizontal-stretch: 0;
+                StatusBadge { label: "Car"; state: root.entry.car; }
+            }
+            VerticalLayout {
+                alignment: start;
                 Button {
                     text: root.entry.reading ? "Reading…" : "Read";
                     primary: true;
@@ -126,14 +166,14 @@ component EntryCard inherits Rectangle {
                 alignment: start;
                 Button {
                     text: root.entry.graphing ? "■  Stop graph" : "📈  Graph";
-                    enabled: root.live && root.entry.can-graph;
+                    enabled: root.live && root.entry.can-read && root.entry.can-graph;
                     clicked => { AppState.guide-graph(root.entry.index); }
                 }
             }
         }
         Text {
             text: root.entry.support-note;
-            color: root.entry.supported ? Theme.muted : Theme.warn;
+            color: root.entry.usable ? Theme.muted : Theme.warn;
             font-size: 11px;
             wrap: word-wrap;
         }
@@ -158,7 +198,8 @@ component EntryCard inherits Rectangle {
                     horizontal-stretch: 1;
                     text: root.entry.value;
                     color: Theme.text;
-                    font-size: root.entry.value-failed ? 12px : 18px;
+                    // Numbers big; long text (code lists, O2 readings) smaller.
+                    font-size: root.entry.value-failed ? 12px : root.entry.value.character-count > 24 ? 14px : 18px;
                     font-weight: 600;
                     font-family: root.entry.value-failed ? "" : Theme.mono;
                     vertical-alignment: center;
@@ -281,7 +322,7 @@ component GroupHeader inherits Rectangle {
             vertical-alignment: center;
         }
         Text {
-            text: root.entry.count + (root.entry.count == 1 ? " service" : " services");
+            text: root.entry.count + (root.entry.count == 1 ? " service" : " services") + "   ·   lib " + root.entry.count-lib + "   ·   car " + root.entry.count-car;
             color: Theme.muted;
             font-size: 12px;
             vertical-alignment: center;
@@ -346,6 +387,18 @@ export component GuidePage inherits VerticalLayout {
             selected: AppState.guide-filter == 2;
             clicked => { AppState.guide-filter = 2; AppState.guide-filter-changed(); }
         }
+        FilterChip {
+            text: "In libOBD2";
+            count: AppState.guide-count-lib;
+            selected: AppState.guide-filter == 3;
+            clicked => { AppState.guide-filter = 3; AppState.guide-filter-changed(); }
+        }
+        FilterChip {
+            text: "On the car";
+            count: AppState.guide-count-car;
+            selected: AppState.guide-filter == 4;
+            clicked => { AppState.guide-filter = 4; AppState.guide-filter-changed(); }
+        }
         Rectangle { width: 8px; }
         TextButton {
             text: "Expand all";
@@ -380,7 +433,9 @@ export component GuidePage inherits VerticalLayout {
                 if !e.is-header: EntryCard { entry: e; }
             }
             if AppState.guide.length == 0: Text {
-                text: AppState.guide-filter == 1 ? "Nothing on this connection is supported yet." : "Every service is supported.";
+                text: AppState.guide-filter == 2 ? "Every service is supported."
+                    : AppState.guide-filter == 4 && !AppState.connected ? "Connect to see what the car supports."
+                    : "Nothing matches this filter yet.";
                 color: Theme.faint;
                 font-size: 13px;
             }

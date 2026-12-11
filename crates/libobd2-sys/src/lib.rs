@@ -18,6 +18,8 @@ pub mod status {
     pub const ERR_TIMEOUT_MAX: u16 = make(1, 4);
     pub const ERR_TIMEOUT_MIN: u16 = make(1, 5);
     pub const ERR_INVALID_PARAM: u16 = make(1, 6);
+    pub const SRV_NOT_SUPPORTED_BY_ECU: u16 = make(1, 7);
+    pub const ERR_NOT_INITIALIZED: u16 = make(1, 8);
 
     pub const ERR_5BAUD_WRONG_SYNC_BYTE: u16 = make(2, 1);
     pub const ERR_5BAUD_WRONG_INV_ADDR: u16 = make(2, 2);
@@ -55,4 +57,5 @@ pub mod status {
     pub const ERR_TMR_STOP_FAILED: u16 = make(5, 2);
 
     pub const ERR_APP_TOO_MANY_MSGS: u16 = make(6, 1);
+    pub const ERR_APP_SHORT_MSG: u16 = make(6, 2);
 }

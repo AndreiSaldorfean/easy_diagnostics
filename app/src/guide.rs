@@ -51,15 +51,76 @@ pub struct Entry {
     pub read: Read,
 }
 
+/// Which "PIDs supported" bit tells whether the car has a card's parameter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Probe {
+    /// Service `sid`, PID (test ID, InfoType) `pid`.
+    Pid(u8, u8),
+    /// Any of these PIDs of service `sid`.
+    AnyOf(u8, u8, u8),
+    /// The service has no "PIDs supported" ($03 $04 $07 $0A).
+    None,
+}
+
+fn hex(s: &str) -> Option<u8> {
+    u8::from_str_radix(s.trim().trim_start_matches('$'), 16).ok()
+}
+
 impl Entry {
-    /// A value that changes while driving, worth graphing over time.
-    pub fn graphable(&self) -> bool {
-        matches!(self.read, Read::Service(s) if s.is_live())
+    /// What the Read button requests: the card's `read:`, else the libOBD2
+    /// service its `api:` names.
+    pub fn action(&self) -> Read {
+        match self.read {
+            Read::None => match diag_core::obd::by_name(&self.api) {
+                Some(info) if info.format != diag_core::obd::Format::Nothing => Read::Service(Service::Sid(info.sid)),
+                _ => Read::None,
+            },
+            r => r,
+        }
     }
 
-    /// The session requests behind Read, for matching answers to cards.
+    /// libOBD2 has a service or request function for it.
+    pub fn in_lib(&self) -> bool {
+        diag_core::obd::by_name(&self.api).is_some() || self.api.starts_with("LibOBD2_")
+    }
+
+    /// Which "PIDs supported" bit to look at, from the card code.
+    pub fn probe(&self) -> Probe {
+        let c = self.code.as_str();
+        if let Some(p) = c.strip_prefix("PID ").and_then(hex) {
+            return Probe::Pid(0x01, p);
+        }
+        if let Some(p) = c.strip_prefix("SID $02 · PID ").and_then(hex) {
+            return Probe::Pid(0x02, p);
+        }
+        if c == "SID $05 · TID $21-$FF" {
+            return Probe::AnyOf(0x05, 0x21, 0xFF);
+        }
+        if let Some(t) = c.strip_prefix("SID $05 · TID ").and_then(hex) {
+            return Probe::Pid(0x05, t);
+        }
+        if let Some(m) = c.strip_prefix("SID $06 · MID ").and_then(hex) {
+            return Probe::Pid(0x06, m);
+        }
+        match c {
+            "SID $08" => Probe::Pid(0x08, 0x01), // TID $01, evaporative leak test
+            "SID $09 VIN" => Probe::Pid(0x09, 0x02),
+            "SID $09 CALID" => Probe::Pid(0x09, 0x04),
+            "SID $09 CVN" => Probe::Pid(0x09, 0x06),
+            "SID $09 IPT" => Probe::Pid(0x09, 0x08),
+            "SID $09 ECU name" => Probe::Pid(0x09, 0x0A),
+            _ => Probe::None,
+        }
+    }
+
+    /// A value that changes while driving, worth graphing over time.
+    pub fn graphable(&self) -> bool {
+        matches!(self.action(), Read::Service(s) if s.is_live())
+    }
+
+    /// The session request behind Read, for matching answers to cards.
     pub fn service(&self) -> Option<Service> {
-        match self.read {
+        match self.action() {
             Read::Service(s) => Some(s),
             _ => None,
         }
@@ -284,6 +345,8 @@ mod tests {
         assert!(b2s2.why.contains("checks that the catalyst")); // from PID $15 via like
         let cvn = all.iter().find(|e| e.code == "SID $09 CVN").unwrap();
         assert_eq!(cvn.read, Read::None, "an empty read: clears the inherited one");
+        let cvn_sid = diag_core::obd::by_name("OBD_GET_CVN").unwrap().sid;
+        assert_eq!(cvn.action(), Read::Service(Service::Sid(cvn_sid)), "then its api: decides");
     }
 
     #[test]
@@ -301,9 +364,32 @@ mod tests {
     }
 
     #[test]
-    fn only_live_values_graph() {
+    fn numbers_graph_text_does_not() {
         let all = parse(ENTRIES_TXT).unwrap();
-        let graphable: Vec<&str> = all.iter().filter(|e| e.graphable()).map(|e| e.code.as_str()).collect();
-        assert_eq!(graphable, ["PID $05"]);
+        let card = |c: &str| all.iter().find(|e| e.code == c).unwrap();
+        assert!(card("PID $05").graphable());
+        assert!(card("PID $0C").graphable(), "rpm through libOBD2");
+        assert!(!card("PID $14").graphable(), "O2 struct is shown as text");
+        assert!(!card("SID $09 VIN").graphable());
+        assert!(!card("PID $5C").graphable(), "not in libOBD2");
+    }
+
+    #[test]
+    fn lib_and_probe() {
+        let all = parse(ENTRIES_TXT).unwrap();
+        let card = |c: &str| all.iter().find(|e| e.code == c).unwrap();
+        assert!(card("PID $0C").in_lib() && !card("PID $5C").in_lib());
+        assert!(card("SID $06 · MID $21").in_lib(), "via LibOBD2_RequestMonitorTests");
+        assert_eq!(card("PID $0C").probe(), Probe::Pid(1, 0x0C));
+        assert_eq!(card("SID $02 · PID $0C").probe(), Probe::Pid(2, 0x0C));
+        assert_eq!(card("SID $06 · MID $A5").probe(), Probe::Pid(6, 0xA5));
+        assert_eq!(card("SID $09 ECU name").probe(), Probe::Pid(9, 0x0A));
+        // Only the DTC services have no "PIDs supported".
+        let unprobed: Vec<&str> = all.iter().filter(|e| e.probe() == Probe::None).map(|e| e.code.as_str()).collect();
+        assert_eq!(unprobed, ["SID $03", "SID $07", "SID $0A", "SID $04"]);
+        // Every libOBD2 $01 / $02 / $09 service reads through the generic path or a dedicated one.
+        for e in all.iter().filter(|e| diag_core::obd::by_name(&e.api).is_some() && e.api != "OBD_CLEAR_DTCS") {
+            assert_ne!(e.action(), Read::None, "{} has no Read", e.code);
+        }
     }
 }
