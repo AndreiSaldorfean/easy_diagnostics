@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="330" viewBox="0 0 1500 330"><title>Easy Diagnostics</title><defs><linearGradient id="ice" x2="1" y2=".6"><stop stop-color="#65d6ff"/><stop offset="1" stop-color="#24efbd"/></linearGradient></defs>
+<defs><radialGradient id="bg" cx=".84" cy=".65" r=".7"><stop stop-color="#10374a"/><stop offset=".65" stop-color="#0c1726"/><stop offset="1" stop-color="#0a101c"/></radialGradient><pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.2" fill="#6cdafa" opacity=".19"/></pattern></defs>
+<rect width="1500" height="330" fill="url(#bg)"/>
+<rect x="920" width="580" height="330" fill="url(#grid)"/>
+<g transform="translate(1260 225)">
+<g fill="none" stroke="#234658"><circle r="228"/><circle r="164"/><circle r="153"/></g>
+<path transform="rotate(-120)" stroke="#77dfff" stroke-width="5" d="M0 -209v30"/>
+<path transform="rotate(-116)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-112)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-108)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-104)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-100)" stroke="#77dfff" stroke-width="5" d="M0 -209v30"/>
+<path transform="rotate(-96)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-92)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-88)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-84)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-80)" stroke="#77dfff" stroke-width="5" d="M0 -209v30"/>
+<path transform="rotate(-76)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-72)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-68)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-64)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-60)" stroke="#77dfff" stroke-width="5" d="M0 -209v30"/>
+<path transform="rotate(-56)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-52)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-48)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-44)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-40)" stroke="#77dfff" stroke-width="5" d="M0 -209v30"/>
+<path transform="rotate(-36)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-32)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-28)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-24)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-20)" stroke="#77dfff" stroke-width="5" d="M0 -209v30"/>
+<path transform="rotate(-16)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-12)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-8)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(-4)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(0)" stroke="#77dfff" stroke-width="5" d="M0 -209v30"/>
+<path transform="rotate(4)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(8)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(12)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(16)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(20)" stroke="#77dfff" stroke-width="5" d="M0 -209v30"/>
+<path transform="rotate(24)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(28)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(32)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(36)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(40)" stroke="#77dfff" stroke-width="5" d="M0 -209v30"/>
+<path transform="rotate(44)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(48)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(52)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(56)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(60)" stroke="#77dfff" stroke-width="5" d="M0 -209v30"/>
+<path transform="rotate(64)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(68)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(72)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(76)" stroke="#33768a" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(80)" stroke="#77dfff" stroke-width="5" d="M0 -209v30"/>
+<path transform="rotate(84)" stroke="#23eabc" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(88)" stroke="#23eabc" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(92)" stroke="#23eabc" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(96)" stroke="#23eabc" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(100)" stroke="#23eabc" stroke-width="5" d="M0 -209v30"/>
+<path transform="rotate(104)" stroke="#23eabc" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(108)" stroke="#23eabc" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(112)" stroke="#23eabc" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(116)" stroke="#23eabc" stroke-width="2" d="M0 -209v13"/>
+<path transform="rotate(120)" stroke="#23eabc" stroke-width="5" d="M0 -209v30"/>
+
+<path d="M-131 76A151 151 0 0 1 108 -106" stroke="url(#ice)" stroke-width="6" fill="none"/>
+<path d="M-12 -12L138 -137L12 12Z" fill="#39efc4"/>
+<circle r="22" fill="#0b1826" stroke="#38ebc3" stroke-width="7"/>
+</g>
+<g transform="translate(80 75) scale(.703125)"><rect width="256" height="256" rx="60" fill="url(#ice)"/>
+<g transform="translate(28 0) skewX(-10)" fill="none" stroke="#091524" stroke-width="22">
+<path d="M98 172 A41 41 0 1 1 115 139 H40 M210 59 V139 A41 41 0 1 1 169 98 H210"/>
+</g></g>
+<text x="311" y="195" font-family="Lato,sans-serif" font-weight="900" font-size="99" letter-spacing="-3" fill="#f3f8ff">Easy <tspan fill="url(#ice)">Diagnostics</tspan></text>
+</svg>

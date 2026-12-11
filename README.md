@@ -1,4 +1,4 @@
-<h1 align="center">Easy Diagnostics</h1>
+<h1 align="center"><img src="docs/brand/banner.png" width="100%" alt="Easy Diagnostics"></h1>
 <p align="center">
   Desktop OBD2 diagnostics with a built-in ECU simulator<br>
   <a href="CHANGELOG.md">Changelog</a> ·
