@@ -9,7 +9,7 @@
 
 use diag_core::backend::Service;
 use diag_core::DtcStatus;
-use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
+use slint::{Rgb8Pixel, SharedPixelBuffer};
 use std::sync::OnceLock;
 
 const ENTRIES_TXT: &str = include_str!("../assets/guide/entries.txt");
@@ -134,13 +134,20 @@ macro_rules! maps {
 }
 
 /// Every location map, by the key the entries use.
-const MAPS: &[(&str, &[u8])] = maps![
+pub const MAPS: &[(&str, &[u8])] = maps![
     "ambient", "baro", "cats", "cluster", "crank", "dme", "ect", "fuel", "hfm", "iat", "inject",
     "load", "monitor", "o2", "pedal", "purge", "speed", "throttle", "timing", "trims", "volt", "warmup",
 ];
 
-pub fn map_png(key: &str) -> Option<&'static [u8]> {
-    MAPS.iter().find(|(k, _)| *k == key).map(|(_, png)| *png)
+pub fn map_index(key: &str) -> Option<usize> {
+    MAPS.iter().position(|(k, _)| *k == key)
+}
+
+/// Reserve the final layout before decoding. PNG's IHDR starts with width and height.
+pub fn map_ratio(png: &[u8]) -> f32 {
+    let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(png[20..24].try_into().unwrap());
+    height as f32 / width as f32
 }
 
 fn group_label(sid: &str) -> Option<&'static str> {
@@ -187,7 +194,7 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
                 return Err(format!("{}: no {field}", e.code));
             }
         }
-        if !e.map.is_empty() && map_png(&e.map).is_none() {
+        if !e.map.is_empty() && map_index(&e.map).is_none() {
             return Err(format!("{}: unknown map {:?}", e.code, e.map));
         }
         out.push(e);
@@ -281,12 +288,11 @@ pub fn entries() -> &'static [Entry] {
 }
 
 /// Decodes an embedded PNG. The assets are ours, so a bad one is a build mistake.
-pub fn image(png: &[u8]) -> Image {
+pub fn pixels(png: &[u8]) -> SharedPixelBuffer<Rgb8Pixel> {
     let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)
         .expect("embedded guide image is a valid PNG")
         .into_rgb8();
-    let buf = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(img.as_raw(), img.width(), img.height());
-    Image::from_rgb8(buf)
+    SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(img.as_raw(), img.width(), img.height())
 }
 
 #[cfg(test)]
@@ -359,7 +365,9 @@ mod tests {
     #[test]
     fn every_map_decodes() {
         for (key, png) in MAPS {
-            assert!(image(png).size().width > 0, "{key}");
+            let buf = pixels(png);
+            assert!(buf.width() > 0, "{key}");
+            assert_eq!(map_ratio(png), buf.height() as f32 / buf.width() as f32, "{key}");
         }
     }
 

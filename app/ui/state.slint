@@ -70,8 +70,8 @@ export struct GuideEntry {
     ideal: string,
     meaning: string,
     note: string,        // "On your M52TU", may be empty
-    map: image,
-    has-map: bool,       // false: image comes later
+    map-index: int,      // -1 when no illustration is available
+    map-ratio: float,    // height / width, available before decoding
     supported: bool,     // lib and car
     lib: bool,           // libOBD2 has a service for it
     car: int,            // 0 the car does not list it, 1 unknown, 2 the car lists it
@@ -191,6 +191,7 @@ export global AppState {
     callback clear-dtcs();
 
     // ---- Services guide ----------------------------------------------
+    in property <[image]> guide-images;
     in property <[GuideEntry]> guide: [];           // after the filter
     in-out property <int> guide-filter: 0;          // 0 all, 1 supported, 2 not supported, 3 lib, 4 car
     in property <int> guide-count-all: 0;

@@ -137,7 +137,8 @@ struct Controller {
     live_page: bool,
     // Services guide
     guide: Rc<VecModel<GuideEntry>>,
-    guide_maps: Vec<Option<Image>>,
+    guide_loader: Option<std::sync::mpsc::Sender<usize>>,
+    requested_maps: BTreeSet<usize>,
     guide_rt: Vec<GuideRuntime>,
     /// What the car listed in its "PIDs supported" answers, from the last connect.
     car_support: Option<diag_core::CarSupport>,
@@ -163,6 +164,7 @@ impl Controller {
         s.set_dtcs(ModelRc::from(dtcs.clone()));
         s.set_console(ModelRc::from(console.clone()));
         s.set_guide(ModelRc::from(guide.clone()));
+        s.set_guide_images(ModelRc::new(VecModel::from(vec![Image::default(); guide::MAPS.len()])));
         s.set_notices(notices.all_model());
         s.set_popups(notices.popups_model());
         s.set_settings_path(Settings::path().display().to_string().into());
@@ -209,7 +211,8 @@ impl Controller {
             sim_dtcs_text: String::new(),
             live_page: false,
             guide,
-            guide_maps: Controller::guide_maps(),
+            guide_loader: None,
+            requested_maps: BTreeSet::new(),
             guide_rt: guide::entries().iter().map(|_| GuideRuntime::default()).collect(),
             guide_collapsed: guide::entries().iter().map(|e| e.group.clone()).collect(),
             car_support: None,
@@ -790,16 +793,29 @@ impl Controller {
 
     // ---- services guide -------------------------------------------------------------
 
-    /// Decodes every location map once; cards that share a map share the image.
-    fn guide_maps() -> Vec<Option<Image>> {
-        let mut decoded: BTreeMap<&str, Image> = BTreeMap::new();
-        guide::entries()
-            .iter()
-            .map(|e| {
-                let png = guide::map_png(&e.map)?;
-                Some(decoded.entry(e.map.as_str()).or_insert_with(|| guide::image(png)).clone())
-            })
-            .collect()
+    /// One worker per window, started only when a group is expanded. Only the
+    /// pixel buffer crosses threads. Shared cards bind to the same image slot.
+    fn request_map(&mut self, index: usize) {
+        if !self.requested_maps.insert(index) {
+            return;
+        }
+        let loader = self.guide_loader.get_or_insert_with(|| {
+            let ui = self.ui.clone();
+            let (tx, rx) = std::sync::mpsc::channel::<usize>();
+            std::thread::spawn(move || {
+                for i in rx {
+                    let pixels = guide::pixels(guide::MAPS[i].1);
+                    let result = ui.upgrade_in_event_loop(move |window| {
+                        window.global::<AppState>().get_guide_images().set_row_data(i, Image::from_rgb8(pixels));
+                    });
+                    if result.is_err() {
+                        break;
+                    }
+                }
+            });
+            tx
+        });
+        let _ = loader.send(index);
     }
 
     /// Lib, car and Read status of card `i`, and a line saying why.
@@ -859,7 +875,7 @@ impl Controller {
         let e = &guide::entries()[i];
         let rt = &self.guide_rt[i];
         let st = self.guide_status(i);
-        let map = &self.guide_maps[i];
+        let map = guide::map_index(&e.map);
         let (value, failed) = match &rt.failed {
             Some(why) => (why.clone(), true),
             None => (rt.value.clone(), false),
@@ -878,8 +894,8 @@ impl Controller {
             ideal: e.ideal.as_str().into(),
             meaning: e.meaning.as_str().into(),
             note: e.note.as_str().into(),
-            map: map.clone().unwrap_or_default(),
-            has_map: map.is_some(),
+            map_index: map.map_or(-1, |id| id as i32),
+            map_ratio: map.map_or(0.0, |id| guide::map_ratio(guide::MAPS[id].1)),
             supported: st.supported,
             lib: st.lib,
             car: match st.car {
@@ -942,7 +958,13 @@ impl Controller {
                 ..Default::default()
             });
             if !collapsed {
-                rows.extend(cards.iter().map(|&i| self.guide_row(i)));
+                for i in cards {
+                    let row = self.guide_row(i);
+                    if row.map_index >= 0 {
+                        self.request_map(row.map_index as usize);
+                    }
+                    rows.push(row);
+                }
             }
         }
         self.guide.set_vec(rows);
