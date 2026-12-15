@@ -268,6 +268,10 @@ fn car_support_and_any_libobd2_service() {
     assert_eq!(cs.get(0x01, 0x0C), Some(true), "rpm listed");
     assert_eq!(cs.get(0x03, 0x00), None, "$03 has no PIDs supported");
 
+    assert_eq!(cs.get(0x01, 0x08), Some(true), "bank 2 trim listed");
+    let trim = diag_core::obd::by_name("OBD_GET_SHORT_FUEL_TRIM_BANK2").unwrap();
+    let sample = b.request(Service::Sid(trim.sid)).unwrap();
+    assert!(matches!(sample, diag_core::Value::Number { value, .. } if value.abs() < 6.0), "{sample:?}");
     let rpm = diag_core::obd::by_name("OBD_GET_ENGINE_RPM").unwrap();
     let v = b.request(Service::Sid(rpm.sid)).unwrap();
     assert!(matches!(v, diag_core::Value::Number { unit: "rpm", .. }), "{v:?}");

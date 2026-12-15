@@ -184,6 +184,13 @@ fn apply_values(s: &SimState, uptime: Duration, rng: &mut fastrand::Rng) -> f64 
     let a = (coolant.round() + 40.0).clamp(0.0, 255.0) as u8;
     unsafe {
         sys::ECU_SetResponseParam(SID_CURRENT_DATA, PID_COOLANT_TEMP, 0, 1, a);
+        // A gently varying engine speed and bank 2 trim for live charts.
+        let wave = uptime.as_secs_f64().sin();
+        let rpm = ((1740.0 + 65.0 * wave) * 4.0) as u16;
+        sys::ECU_SetResponseParam(SID_CURRENT_DATA, 0x0C, 0, 1, (rpm >> 8) as u8);
+        sys::ECU_SetResponseParam(SID_CURRENT_DATA, 0x0C, 0, 2, rpm as u8);
+        sys::ECU_SetResponseParam(SID_CURRENT_DATA, 0x08, 0, 1, (130.0 + 4.0 * wave) as u8);
+        sys::ECU_SetResponseParam(SID_CURRENT_DATA, 0x09, 0, 1, 128);
     }
     coolant
 }
