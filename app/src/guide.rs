@@ -5,7 +5,7 @@
 //!
 //! The cards live in `assets/guide/entries.txt` (format described at its top),
 //! the maps in `assets/guide/maps/`, rendered from the quick reference's
-//! `fig/e46_zoom_*.svg`.
+//! `fig/e46_zoom_*.svg` and supplemented with illustrated E46 views.
 
 use diag_core::backend::Service;
 use diag_core::DtcStatus;
@@ -135,7 +135,16 @@ macro_rules! maps {
 
 /// Every location map, by the key the entries use.
 pub const MAPS: &[(&str, &[u8])] = maps![
-    "ambient", "baro", "cats", "cluster", "crank", "dme", "ect", "fuel", "hfm", "iat", "inject",
+    "ms42", "tests_ms42", "standard", "saved_fault", "pending_fault", "clear_fault", "fault_frame",
+    "cat_bank1", "cat_bank2", "fuel_bank1", "fuel_bank2", "purge_m52",
+    "lambda_test1", "lambda_test2", "lambda_test3", "lambda_test4", "lambda_test5",
+    "lambda_test6", "lambda_test7", "lambda_test8", "lambda_test9", "lambda_test10",
+    "trim_6", "trim_7", "trim_8", "trim_9",
+    "cyl_1", "cyl_2", "cyl_3", "cyl_4", "cyl_5", "cyl_6",
+    "readiness", "engine_load", "closed_loop", "rpm_m52", "iat_m52",
+    "o2_all", "o2_11", "o2_12", "o2_21", "o2_22",
+    "air_meter", "butterfly", "outside_probe", "spark_event", "wheel_pickup",
+    "ambient", "baro", "cats", "cluster", "crank", "dme", "ect", "ect_m52tu", "fuel", "hfm", "iat", "inject",
     "load", "monitor", "o2", "pedal", "purge", "speed", "throttle", "timing", "trims", "volt", "warmup",
 ];
 
@@ -311,6 +320,23 @@ mod tests {
     }
 
     #[test]
+    fn e46_views_follow_the_sensor_and_bank() {
+        let all = entries();
+        let map = |code: &str| all.iter().find(|e| e.code == code).unwrap().map.as_str();
+        for pid in ["03", "04", "05", "06", "07", "08", "09", "0C", "0D", "0F"] {
+            assert_eq!(map(&format!("SID $02 · PID ${pid}")), map(&format!("PID ${pid}")));
+        }
+        for (mid, key) in [(1, "o2_11"), (2, "o2_12"), (5, "o2_21"), (6, "o2_22")] {
+            for test in [mid, mid + 0x40] {
+                assert_eq!(map(&format!("SID $06 · MID ${test:02X}")), key);
+            }
+        }
+        assert_eq!(map("SID $06 · MID $03"), "o2");
+        assert_eq!(map("SID $06 · MID $23"), "cats");
+        assert_eq!(map("SID $06 · MID $A8"), "crank");
+    }
+
+    #[test]
     fn every_libobd2_service_has_a_card() {
         let all = parse(ENTRIES_TXT).unwrap();
         // The libobd2_sid_t services of libOBD2 v0.2.0, plus the $05 / $06 / $08 request functions.
@@ -348,7 +374,10 @@ mod tests {
         let all = parse(ENTRIES_TXT).unwrap();
         let b2s2 = all.iter().find(|e| e.code == "PID $19").unwrap();
         assert_eq!(b2s2.api, "OBD_GET_O2_B2S2");
-        assert!(b2s2.why.contains("checks that the catalyst")); // from PID $15 via like
+        let b1s2 = all.iter().find(|e| e.code == "PID $15").unwrap();
+        assert_eq!(b2s2.why, b1s2.why);
+        assert_eq!(b1s2.map, "o2_12");
+        assert_eq!(b2s2.map, "o2_22");
         let cvn = all.iter().find(|e| e.code == "SID $09 CVN").unwrap();
         assert_eq!(cvn.read, Read::None, "an empty read: clears the inherited one");
         let cvn_sid = diag_core::obd::by_name("OBD_GET_CVN").unwrap().sid;

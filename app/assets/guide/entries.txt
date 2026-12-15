@@ -28,19 +28,22 @@ sid: $01
 kind: Function
 name: PIDs supported [$01-$20]
 api: OBD_GET_PIDS_SUPPORTED_01_20
-map: dme
-function: A bit map of the $01 values the DME can report for PIDs $01-$20: bit 31 = PID $01, bit 0 = PID $20.
-why: Tells a scan tool or a gauge what it may ask for. libOBD2 reads these lists at init and refuses a value the car does not have.
-role: Stored in the DME (MS42 on the M52TU). It never changes for a given software version.
+map: ms42
+function: Asks the engine computer which live readings it can provide in the first group of 32 parameters.
+why: A scanner uses this list to decide which readings to request. An unavailable reading can simply mean the car does not report it.
+role: The silver module is the MS42 engine computer (DME). Its electronics box sits at the left rear of the engine bay near the windshield.
 values: uint32_t bit mask, 4 bytes. Bit 0 set means the next range ($20) is supported too.
 ideal: Always answered: an OBD-II car must support PID $00.
 meaning: No answer at all: no connection (ignition off, K-line wiring, wrong protocol).
   A short list is normal on an early EOBD car.
-note: Supported. The MS42 lists roughly a dozen $01 PIDs.
+note: The picture shows the electronics box open for orientation. The scanner reads this list through the diagnostic connection.
 
 == PID $20
 like: PID $00
 name: PIDs supported [$21-$40]
+role: Stored in the DME (MS42 on the M52TU). It never changes for a given software version.
+why: Tells a scan tool or a gauge what it may ask for. libOBD2 reads these lists at init and refuses a value the car does not have.
+map: dme
 api: OBD_GET_PIDS_SUPPORTED_21_40
 function: A bit map of the $01 values the DME can report for PIDs $21-$40: bit 31 = PID $21, bit 0 = PID $40.
 values: uint32_t bit mask, 4 bytes. Bit 0 set means the next range ($40) is supported too.
@@ -51,6 +54,9 @@ note: Usually not reported by the MS42 (bit 0 of PID $00 clear).
 == PID $40
 like: PID $00
 name: PIDs supported [$41-$60]
+role: Stored in the DME (MS42 on the M52TU). It never changes for a given software version.
+why: Tells a scan tool or a gauge what it may ask for. libOBD2 reads these lists at init and refuses a value the car does not have.
+map: dme
 api: OBD_GET_PIDS_SUPPORTED_41_60
 function: A bit map of the $01 values the DME can report for PIDs $41-$60: bit 31 = PID $41, bit 0 = PID $60.
 values: uint32_t bit mask, 4 bytes. Bit 0 set means the car also answers PIDs above $60.
@@ -63,15 +69,13 @@ sid: $01
 kind: Function
 name: Monitor status since DTCs cleared
 api: OBD_GET_MONITOR_STATUS
-map: monitor
-function: The state of the check engine lamp (MIL), how many trouble codes are stored, and which self-tests (monitors) the car has and which have completed.
-why: Shows at a glance if the car has a fault and if it would pass an emissions inspection (all monitors complete).
-role: The DME runs the monitors: misfire, fuel system, components (always running), and catalyst, evaporative system, O2 sensors, O2 heaters, secondary air once per drive cycle.
-values: libobd2_monitor_status_t: milOn, dtcCount, supported / incomplete bits per monitor. LibOBD2_IsReady() sums it up.
-ideal: MIL off, 0 DTCs, every supported monitor complete.
-meaning: MIL on: read the DTCs (SID $03).
-  Monitors incomplete right after clearing DTCs or disconnecting the battery: drive 2-3 mixed trips (cold start, steady 80-100 km/h, idle).
-  Catalyst monitor never completing: check the O2 sensor after the catalyst.
+map: readiness
+function: Shows whether the engine computer has requested the check-engine light, how many emissions trouble codes it has stored and which self-tests have run since codes were cleared.
+why: A dark dashboard light alone cannot tell you whether the car has finished testing itself.
+role: Each self-test is called a monitor. Some require specific temperatures or driving conditions before they can run.
+values: The light is on or off. Each supported monitor is complete or incomplete.
+ideal: Light off, no stored emissions codes and all supported tests complete.
+meaning: Complete means the test ran. Check the codes for faults. Incomplete means the test still needs to finish, which is common after clearing codes.
 note: Supported.
 
 == PID $02
@@ -79,10 +83,10 @@ sid: $01
 kind: Function
 name: DTC that stored the freeze frame
 api: OBD_GET_FREEZE_DTC
-map: dme
-function: The trouble code whose detection stored the freeze frame (a snapshot of the main values at that moment).
+map: fault_frame
+function: Identifies the fault that triggered a saved snapshot of engine readings. This snapshot is called a freeze frame.
 why: Tells which fault the freeze frame values (SID $02) belong to.
-role: Stored by the DME together with the first emission-related DTC.
+role: The engine computer saves a code and the available readings together. The example shows P0171, a lean mixture on bank 1.
 values: uint16_t DTC, 0 = no freeze frame. Shown as text with LibOBD2_DtcToString(), e.g. P0171.
 ideal: 0 (no fault stored).
 meaning: Non-zero: read the freeze frame (SID $02) to see the conditions the fault appeared in: cold or warm, idle or load.
@@ -93,14 +97,13 @@ sid: $01
 kind: Function
 name: Fuel system status
 api: OBD_GET_FUEL_SYSTEM_STATUS
-map: o2
-function: Whether the DME regulates the mixture with the O2 sensors (closed loop) or runs on its maps (open loop).
-why: Fuel trims and the O2 sensor readings only mean something in closed loop.
-role: Open loop after a cold start until the O2 sensors are hot, at full throttle and during deceleration fuel cut; closed loop the rest of the time.
-values: libobd2_fuel_system_status_t, one LIBOBD2_FUELSYS_* bit per fuel system: OL (open loop), CL (closed loop), OL drive, OL fault, CL fault.
-ideal: Closed loop (CL) at idle and part load within about 1-2 minutes of a cold start.
-meaning: Stays open loop on a warm engine: O2 sensor or its heater faulty, or coolant sensor reading cold.
-  OL fault: a fault forced open loop, read the DTCs.
+map: closed_loop
+function: Shows whether the engine computer is using exhaust feedback to adjust the amount of fuel it injects.
+why: Check this before interpreting short-term fuel corrections. They may stop updating in open loop.
+role: The injector (1) sprays fuel into an intake port. After combustion, the upstream oxygen sensor (2) samples the exhaust. In closed loop the computer uses that signal to adjust the next injections.
+values: CL means closed loop. OL means open loop. The status can also flag a fault or a change due to driving conditions.
+ideal: Open loop is normal during a cold start. Expect closed loop once warm at steady, moderate load.
+meaning: If the engine stays in open loop at warm idle, check for stored codes and compare coolant temperature with the upstream oxygen sensor readings.
 note: Supported.
 
 == PID $04
@@ -108,14 +111,13 @@ sid: $01
 kind: Function
 name: Calculated engine load
 api: OBD_GET_ENGINE_LOAD
-map: load
-function: How hard the engine works compared with the most it can do at this speed, from the air mass and rpm.
-why: Best single value for how much the engine is being asked to do; the DME uses load for ignition and fuel maps.
-role: Computed by the DME from the hot-film air mass meter and the crankshaft sensor.
-values: float, %, 0-100.
-ideal: Warm idle 18-25 %; steady 100 km/h about 30-40 %; full throttle 85-100 %.
-meaning: High at idle (over 30 %): extra load from AC, alternator, power steering, or a dragging accessory.
-  Low at full throttle: air mass meter reading low or intake restriction.
+map: engine_load
+function: Estimates how hard the engine is working relative to its capacity at the current engine speed.
+why: The car can travel at the same speed in the same gear while the engine does very different amounts of work.
+role: On level ground (1) the engine can maintain speed with less air and fuel. Uphill (2) it needs more of both. The computer uses airflow and engine speed to estimate load.
+values: PID $04 reports 0 to 100%. A reading of 50% does not mean the throttle is halfway open.
+ideal: Expect lower load during gentle cruising and higher load when climbing or accelerating.
+meaning: Even at idle, the engine works to keep itself turning. Switching on the air conditioning can raise the reading.
 note: Supported.
 
 == PID $05
@@ -123,66 +125,66 @@ sid: $01
 kind: Sensor
 name: Engine coolant temperature
 api: OBD_GET_COOLANT_TEMP
-map: ect
+map: ect_m52tu
 read: coolant
-function: A thermistor (NTC) whose resistance falls as the coolant warms. The DME feeds it from 5 V through a resistor and reads the voltage across it.
-why: Engine temperature sets cold-start enrichment, idle speed, ignition timing and when closed-loop fuel control and the OBD monitors may start.
-role: On M52TU / M54 it sits in the cylinder head under the intake manifold and also drives the electrically heated map thermostat: the DME lets the engine run hot at part load and cools it down at full load. The E39 / E46 cluster gauge is damped and stays in the middle from about 75 to 110 °C; this PID shows the real value.
-values: int16_t, °C, −40 to 215. Read once per second for a gauge.
-ideal: Warm engine 88-110 °C (part load near 105-110, full load near 90). Cold engine after a night: within 3 °C of the intake air temperature (PID $0F).
-meaning: Stuck at −40: open circuit, plug off or broken wire.
-  Stuck at 215 or far too high on a cold engine: short circuit.
-  Below 80 after 15 minutes of driving: thermostat stuck open (P0128).
-  Above 115-120: overheating, check expansion tank, water pump (plastic impeller on M52 / M54), radiator, viscous fan and auxiliary fan.
-note: Supported.
+function: Shows how hot the coolant inside the engine is. The engine computer reports the temperature in °C.
+why: Watch the temperature rise after a cold start and settle as the engine warms up. The dashboard needle can stay in the middle even as the temperature changes.
+role: 1 · The sensor measures coolant temperature near cylinder 6, at the windshield end of the cylinder head. The intake manifold normally hides it.
+  2 · The thermostat sits at the front, facing the radiator. As the engine warms up, it opens to let more coolant flow through the radiator.
+values: PID $05 reports −40 to 215 °C in 1 °C steps. This is the reporting range, not a normal operating range.
+ideal: After sitting overnight, coolant and intake air (PID $0F) should be close to the same temperature. A warm M52TU typically runs around 88–110 °C depending on engine load.
+meaning: A reading stuck at either extreme can indicate a sensor or wiring fault. If the engine warms up unusually slowly, the thermostat may be stuck open.
+note: On the E46 320i (M52TUB20), the sensor and thermostat sit in the positions shown. The illustration omits the intake manifold and hoses for clarity.
 
 == PID $06
 sid: $01
 kind: Function
 name: Short term fuel trim, bank 1
 api: OBD_GET_SHORT_FUEL_TRIM_BANK1
-map: trims
-function: The percentage the DME adds to (positive) or removes from (negative) the calculated fuel right now, from the bank 1 oxygen sensor feedback. It reacts within a second.
-why: It shows how far the engine is from what the DME expects, and in which direction: the fastest way to tell an air leak from a fuel delivery or injector problem.
-role: Bank 1 = cylinders 1-3, regulated by the O2 sensor before the bank 1 catalyst (B1S1). Only active in closed loop (PID $03).
-values: float, %, −100 (rich, removing fuel) to 99.2 (lean, adding fuel).
-ideal: Swinging around 0 within ±5 %. Up to ±10 % is tolerable.
-meaning: Stuck far positive at idle, better at 2500 rpm: air leak (crankcase vent valve and hoses, intake boot, DISA valve O-ring, dipstick tube seal).
-  Stuck negative: rich, leaking injector, high fuel pressure or stuck purge valve.
-  Read it together with the long term trim (PID $07): their sum is the total correction.
-note: Supported.
+map: trim_6
+function: Shows how much fuel the engine computer is adding or subtracting right now for bank 1.
+why: This reading shows how the engine responds to changes in the air and fuel mixture. Check that fuel system status ($03) shows closed loop.
+role: The teal markers identify the injectors for cylinders 1–3 near the radiator. The computer adjusts how long they open using feedback from the oxygen sensor before the catalyst (B1S1).
+values: A reading of +5% means adding about 5% more fuel. A negative reading means reducing fuel.
+ideal: Small changes around zero are normal once the engine is warm and running steadily.
+meaning: A positive correction that is largest at idle can suggest an intake leak. Compare the other bank and the learned correction ($07) before drawing conclusions.
+note: The view from above omits covers and injector wiring. Each reading covers three cylinders together.
 
 == PID $07
 like: PID $06
 name: Long term fuel trim, bank 1
 api: OBD_GET_LONG_FUEL_TRIM_BANK1
-function: The learned fuel correction of bank 1 (BMW calls it mixture adaptation): what the short term trim kept asking for, stored and kept after the engine stops.
-ideal: Within ±5 %. Up to ±10 % is tolerable.
-meaning: Above +10 % at idle, better at 2500 rpm: air leak, typically crankcase vent valve and hoses, intake boot, DISA valve O-ring or dipstick tube seal (P0171).
-  Positive at all loads: HFM reading low or low fuel pressure (pump, filter).
-  Bank 1 only, bank 2 normal: leak, injector or O2 sensor on bank 1.
-  Negative: rich, leaking injector, high fuel pressure or stuck purge valve (P0172).
+map: trim_7
+function: Shows the fuel correction the engine computer has learned for bank 1 over time.
+why: A repeated short-term correction can become part of the baseline. This explains why the live correction can be near zero even when the engine needs extra fuel.
+role: The highlighted injectors feed cylinders 1–3 near the radiator. The computer remembers corrections for different operating conditions.
+values: A learned trim of −6% means the computer reduces the base fuel amount by about 6% under those conditions.
+ideal: Look for a small correction near zero. Compare both banks at similar engine speeds and loads.
+meaning: Compare this reading with short-term trim ($06). A persistent positive correction on both banks can point to extra air entering after the air meter or low fuel delivery. A difference between banks suggests checking the affected group first.
 
 == PID $08
 like: PID $06
 name: Short term fuel trim, bank 2
 api: OBD_GET_SHORT_FUEL_TRIM_BANK2
-function: The percentage the DME adds to (positive) or removes from (negative) the calculated fuel right now, from the bank 2 oxygen sensor feedback. It reacts within a second.
-role: Bank 2 = cylinders 4-6, regulated by the O2 sensor before the bank 2 catalyst (B2S1). Only active in closed loop (PID $03).
-meaning: Stuck far positive at idle, better at 2500 rpm: air leak.
-  Stuck negative: rich, leaking injector, high fuel pressure or stuck purge valve.
-  Read it together with the long term trim (PID $09): their sum is the total correction.
+map: trim_8
+function: Shows how much fuel the engine computer is adding or subtracting right now for bank 2.
+why: This reading shows how the engine responds to changes in the air and fuel mixture. Check that fuel system status ($03) shows closed loop.
+role: The teal markers identify the injectors for cylinders 4–6 near the windshield. The computer adjusts how long they open using feedback from the oxygen sensor before the catalyst (B2S1).
+values: A reading of +5% means adding about 5% more fuel. A negative reading means reducing fuel.
+ideal: Small changes around zero are normal once the engine is warm and running steadily.
+meaning: A positive correction that is largest at idle can suggest an intake leak. Compare the other bank and the learned correction ($09) before drawing conclusions.
 
 == PID $09
 like: PID $07
 name: Long term fuel trim, bank 2
 api: OBD_GET_LONG_FUEL_TRIM_BANK2
-function: The learned fuel correction of bank 2 (mixture adaptation), kept after the engine stops.
-role: Bank 2 = cylinders 4-6, regulated by the O2 sensor before the bank 2 catalyst (B2S1). Only active in closed loop (PID $03).
-meaning: Above +10 % at idle, better at 2500 rpm: air leak (P0174). Both banks high: the leak is common to both (crankcase vent valve, intake boot).
-  Positive at all loads on both banks: HFM reading low or low fuel pressure.
-  Bank 2 only: leak, injector or O2 sensor on bank 2.
-  Negative: rich (P0175).
+map: trim_9
+function: Shows the fuel correction the engine computer has learned for bank 2 over time.
+why: A repeated short-term correction can become part of the baseline. This explains why the live correction can be near zero even when the engine needs extra fuel.
+role: The highlighted injectors feed cylinders 4–6 near the windshield. The computer remembers corrections for different operating conditions.
+values: A learned trim of −6% means the computer reduces the base fuel amount by about 6% under those conditions.
+ideal: Look for a small correction near zero. Compare both banks at similar engine speeds and loads.
+meaning: Compare this reading with short-term trim ($08). A persistent positive correction on both banks can point to extra air entering after the air meter or low fuel delivery. A difference between banks suggests checking the affected group first.
 
 == PID $0A
 sid: $01
@@ -217,30 +219,27 @@ sid: $01
 kind: Sensor
 name: Engine speed (crankshaft position sensor)
 api: OBD_GET_ENGINE_RPM
-map: crank
-function: A Hall-effect sensor faces a steel wheel with 60 teeth, two of them missing. Each tooth gives one pulse; the DME counts pulses per second for the engine speed and uses the gap to know the crank angle.
-why: Without it the DME cannot time ignition or injection: the engine cranks but does not start. The tiny speed changes between teeth are also how misfires are detected.
-role: M52TU / M54: at the rear of the engine block, reading the increment wheel near the flywheel. A failing sensor typically cuts out when hot: stalling, no tachometer, no restart until it cools.
-values: float, rpm, 0 to 16383.75 (steps of 0.25). Read 5-10 times per second for a tachometer.
-ideal: Warm idle 700 ± 50 rpm (M54), cold start 900-1200 rpm falling over the first minute. Rev limit about 6500 rpm.
-meaning: 0 while cranking: crankshaft sensor or its wiring (P0335).
-  Idle hunting by more than 100 rpm or above 900 rpm warm: unmetered air (crankcase vent valve, intake boot, vacuum hoses) or a sticking idle control valve.
-  Idle dipping below 600 rpm with AC on: idle control valve dirty.
-note: Supported.
+map: rpm_m52
+function: Counts how many turns the crankshaft makes per minute. This is the RPM reading on the dashboard tachometer.
+why: RPM tells you whether the engine computer detects rotation during starting and how steadily the engine idles.
+role: The crankshaft sensor (1) sits on the rear left of the engine block below the starter motor (2). It detects teeth passing on a rotating wheel. A gap gives the computer a reference for timing the spark and fuel delivery.
+values: At 900 RPM the crankshaft turns 15 times each second. PID $0C reports in steps of 0.25 RPM.
+ideal: Expect zero with the engine stopped. Idle speed usually starts higher when cold and settles as the engine warms.
+meaning: If the starter turns the engine but a live reading repeatedly stays at zero, check for a crankshaft signal fault such as P0335. A slow scan tool can miss a short start.
+note: Supported. The illustration shows the intake side near the gearbox.
 
 == PID $0D
 sid: $01
 kind: Sensor
 name: Vehicle speed
 api: OBD_GET_VEHICLE_SPEED
-map: speed
-function: The road speed of the car. On the E46 the ABS / DSC computes it from the four wheel speed sensors and sends it to the DME.
-why: Idle control, speed-dependent fuel cut, cruise control and the monitors (some only run at speed) all use it.
-role: Each wheel has an active (Hall) sensor reading a toothed ring on the hub; the DSC module turns the four signals into vehicle speed.
-values: uint8_t, km/h, 0-255. Read twice per second for a speedometer.
-ideal: Within 2-3 % of a GPS speed (the speedometer reads a little high by design).
-meaning: 0 while driving: DSC / ABS fault or CAN problem (ABS and DSC lights on).
-  Erratic: one wheel speed sensor or its ring.
+map: wheel_pickup
+function: Shows how fast the car is travelling in kilometres per hour.
+why: Compare road speed with engine speed to see how a gear change affects engine RPM.
+role: The wheel speed sensor (1) sits behind the brake disc (2) and detects the hub turning. Each wheel has a sensor. The ABS system uses wheel signals to calculate road speed and shares it with the engine computer.
+values: PID $0D reports one vehicle speed from 0 to 255 km/h.
+ideal: Expect zero when stopped and a steady reading at constant speed. The dashboard may read slightly higher.
+meaning: If the reading drops out, check for ABS fault codes. This value alone cannot identify a faulty wheel sensor.
 note: Supported.
 
 == PID $0E
@@ -248,13 +247,13 @@ sid: $01
 kind: Function
 name: Ignition timing advance
 api: OBD_GET_TIMING_ADVANCE
-map: timing
-function: When cylinder 1 fires, in crankshaft degrees before top dead centre.
-why: Shows whether the DME is pulling ignition back because of knock (bad fuel, carbon, overheating).
-role: The DME sets it per cylinder from load and rpm, the crank and cam sensors give the angle, the two knock sensors retard it when they hear knock.
-values: float, ° before TDC, −64 to 63.5.
-ideal: Warm idle about 8-15°; part load cruising 25-40°; full load lower (15-30°).
-meaning: Much lower than usual and jumping under load: knock control active. Use 95/98 octane, check for overheating, carbon build-up, or a faulty knock sensor (DTC).
+map: spark_event
+function: Shows when the spark plug (1) fires relative to the moment the piston (2) reaches the top of its compression stroke.
+why: Burning the mixture takes time. Starting the spark early lets pressure build as the piston starts moving down.
+role: The cutaway shows cylinder 1. The engine computer adjusts spark timing as speed and load change. It can delay the spark if it detects knock.
+values: PID $0E reports −64° to 63.5° of crankshaft rotation. Zero is top dead center, the highest point the piston reaches.
+ideal: Timing varies with operating conditions. Compare readings at similar engine speeds and loads.
+meaning: At +10°, the crankshaft still has 10° to turn before the piston reaches the top. A negative reading means the spark occurs after that point.
 note: Supported.
 
 == PID $0F
@@ -262,30 +261,27 @@ sid: $01
 kind: Sensor
 name: Intake air temperature
 api: OBD_GET_INTAKE_AIR_TEMP
-map: iat
-function: An NTC thermistor, like the coolant sensor, in the air flow. Its resistance falls as the air warms.
-why: Warm air is less dense: the DME corrects fuel and ignition with it, and uses it as a plausibility check for the coolant sensor at start.
-role: On the M52TU it sits in the intake manifold; heat from the head makes it read above the outside air when the car stands.
-values: int16_t, °C, −40 to 215.
-ideal: Driving: outside temperature plus 5-20 °C; after a night: equal to the outside and coolant temperature (within 3 °C).
-meaning: −40: open circuit, plug off.
-  Far too high when driving: sensor faulty or air leak near the sensor.
-note: Supported.
+map: iat_m52
+function: Measures the temperature of the air entering the cylinders.
+why: Warm air is less dense than cold air. The engine computer uses the reading to fine-tune fuel delivery and ignition timing.
+role: The sensor (1) clips into the top center of the intake manifold (2). The six curved passages carry air to the six cylinders.
+values: PID $0F reports −40 to 215 °C in 1 °C steps. These are the limits of the data format.
+ideal: After sitting overnight, intake air and coolant temperatures should be close to the outside temperature.
+meaning: Heat from the engine can raise this reading while parked. A fixed −40 °C in mild weather can indicate a disconnected sensor or an open circuit.
+note: Supported. The manifold is shown separately for clarity.
 
 == PID $10
 sid: $01
 kind: Sensor
 name: Mass air flow (hot-film air mass meter)
 api: OBD_GET_MAF_FLOW_RATE
-map: hfm
-function: A thin film is heated to a fixed temperature above the intake air. The more air flows past, the more heating power it needs; the electronics turn that power into grams of air per second.
-why: On M52 / M54 the air mass is the main load signal: the DME calculates the injected fuel from it. A wrong air mass means a wrong mixture.
-role: Between the air filter housing and the rubber intake boot. Air entering after it (cracked boot, crankcase vent valve, DISA valve seal) is unmetered and makes the engine run lean.
-values: float, g/s, 0 to 655.35.
-ideal: Warm idle about 3.5-5 g/s. Full throttle near the rev limit about 150 g/s (M54B25, 192 hp) and 180 g/s (M54B30, 231 hp). Rule of thumb: power in hp ≈ 1.25 × peak g/s.
-meaning: Too low at full throttle (under 80 % of the above) with positive fuel trims: aged or dirty HFM.
-  Normal reading but positive trims at idle that improve with revs: air leak after the HFM.
-  Drop-outs to 0 or spikes: plug or wiring (P0100-P0103).
+map: air_meter
+function: Shows how many grams of air enter the engine each second.
+why: The engine computer uses the air mass to calculate how much fuel to inject.
+role: Air leaves the filter box (2), passes through the air mass meter (1) and continues through the rubber hose toward the throttle. The meter measures how much the moving air cools a heated film.
+values: PID $10 reports 0 to 655.35 grams per second (g/s).
+ideal: Expect a few grams per second at warm idle and a much higher reading during acceleration.
+meaning: A split hose after the meter can let extra air in. The engine may need to add fuel to compensate, especially at idle.
 note: Supported.
 
 == PID $11
@@ -293,14 +289,13 @@ sid: $01
 kind: Sensor
 name: Throttle position
 api: OBD_GET_THROTTLE_POSITION
-map: throttle
-function: How far the throttle plate is open, from the potentiometer on the throttle shaft.
-why: With the air mass meter it gives load and driver demand; idle, full-load enrichment and fuel cut use it.
-role: M52TU: motor-driven throttle (MDK) with two potentiometers, plus the idle control valve for idle air.
-values: float, %, 0-100.
-ideal: Closed 0-5 % at idle (the idle valve supplies the air), smooth rise with the pedal, 85-100 % at full throttle.
-meaning: Jumps or dropouts while moving the pedal slowly: worn potentiometer track.
-  Not reaching full: throttle linkage or MDK fault (limp mode).
+map: butterfly
+function: Shows how far the throttle plate (1) has turned inside the throttle body (2).
+why: As the plate opens, more air can reach the cylinders. This reading helps you see how the throttle responds when you press the accelerator.
+role: The throttle body sits at the entrance to the intake manifold. The illustration leaves off the rubber intake hose so you can see the plate. Sensors on its shaft track its position.
+values: PID $11 reports throttle position from 0 to 100%. The accelerator pedal has its own travel.
+ideal: Look for a smooth rise as the throttle opens. The reported range may start above 0% or end below 100%.
+meaning: Repeated jumps during gradual opening can point to a position signal problem. Compare with throttle fault codes.
 note: Supported.
 
 == PID $12
@@ -322,46 +317,48 @@ sid: $01
 kind: Function
 name: Oxygen sensors present (2 banks)
 api: OBD_GET_O2_SENSORS_PRESENT
-map: o2
-function: Which O2 sensors the car has: one bit per bank and sensor position, for up to 2 banks of 4 sensors.
-why: Tells which of the O2 sensor values (PID $14-$1B) exist on this car.
-role: Fixed by the DME software.
-values: uint8_t bit mask: bit n = bank n / 4 + 1, sensor n % 4 + 1. Bit 0 = B1S1, bit 1 = B1S2, bit 4 = B2S1, bit 5 = B2S2.
-ideal: M52TU: bits 0, 1, 4, 5 set (four sensors).
-meaning: A sensor missing that the car has: wrong DME software or coding.
-note: Supported.
+map: o2_all
+function: Lists the oxygen sensor positions the engine computer reports. Each probe samples oxygen in the exhaust.
+why: Check the list before choosing a voltage reading. It tells you which positions to look for on this car.
+role: The inline six has two exhaust groups. Bank 1 serves cylinders 1–3 at the radiator end and bank 2 serves cylinders 4–6 at the windshield end. In this right-side cutaway, follow the pipes down past each catalyst and then toward the rear of the car.
+values: B means bank and S means sensor. Sensor 1 comes before the catalyst and sensor 2 comes after it.
+ideal: The four-probe example has B1S1, B1S2, B2S1 and B2S2. Together these set bits 0, 1, 4 and 5 (0x33).
+meaning: A listed position tells you the computer expects that sensor. Check its live signal and fault codes to assess its condition.
+note: The cutaway omits the fender and heat shields. Check the sensor layout reported by your car.
 
 == PID $14
 sid: $01
 kind: Sensor
 name: Oxygen sensor bank 1, sensor 1 (before the catalyst)
 api: OBD_GET_O2_B1S1
-map: o2
-function: A heated zirconia ceramic compares the oxygen in the exhaust with the outside air and produces 0.1-0.9 V: about 0.8 V when the mixture is rich, 0.1 V when it is lean.
-why: The sensor before the catalyst lets the DME hold the mixture at lambda 1, where the catalyst cleans best (closed loop).
-role: Bank 1 (cylinders 1-3), before the catalyst. It drives the bank 1 fuel trims (PID $06 / $07).
-values: libobd2_o2_sensor_t: voltage 0-1.275 V, plus the short-term fuel trim the sensor drives (−100 to 99.2 %). Read 5-10 times per second to see the switching.
-ideal: Warm: switching between 0.1 and 0.9 V, about once per second at idle and faster at 2500 rpm.
-meaning: Stuck below 0.3 V: lean, air leak or low fuel pressure.
-  Stuck above 0.7 V: rich, leaking injector.
-  Switching slowly (under 0.5 per second at 2500 rpm): aged sensor.
-  Constant 0.45 V: sensor not heated or open circuit (normal only on a cold engine).
-note: Supported.
+map: o2_11
+function: Measures oxygen in the exhaust from bank 1 before it enters the catalytic converter.
+why: The computer uses this feedback to adjust fuel delivery for bank 1. See fuel trims $06 and $07.
+role: Follow the teal B1S1 marker on the exhaust path from cylinders 1–3 at the radiator end. The probe tip sits in the exhaust stream before the orange catalyst.
+values: A warm narrowband sensor typically reads near 0.1 V with excess oxygen and near 0.9 V with little oxygen.
+ideal: In closed loop at warm idle, expect repeated swings between low and high voltage.
+meaning: A steady signal can reflect the mixture, a cold probe or a sensor circuit fault. Check fuel system status ($03) and compare the other bank under the same conditions.
+note: View from the right side with the fender and heat shields omitted. Check PID $13 for this position.
 
 == PID $15
 like: PID $14
 name: Oxygen sensor bank 1, sensor 2 (after the catalyst)
 api: OBD_GET_O2_B1S2
-why: The sensor after the catalyst checks that the catalyst still works: a good catalyst stores oxygen and smooths the signal.
-role: Bank 1 (cylinders 1-3), after the catalyst (the monitor probe). It does not regulate the mixture.
-values: libobd2_o2_sensor_t: voltage 0-1.275 V. The fuel trim byte is not used for sensors after the catalyst.
-ideal: Warm: steady 0.5-0.8 V, slow changes only.
-meaning: Switching like the sensor before the catalyst: catalyst worn (P0420).
-  Stuck at 0.45 V on a warm engine: sensor not heated or open circuit.
-  Stuck low: exhaust leak before the sensor sucks in air.
+map: o2_12
+function: Measures oxygen in the exhaust from bank 1 after it leaves the catalytic converter.
+why: The catalyst stores and releases oxygen. Comparing the readings before and after it helps the engine computer check how well it works.
+role: Follow the teal B1S2 marker on the exhaust path from cylinders 1–3 at the radiator end. The probe sits downstream of the orange catalyst.
+values: This narrowband probe reports voltage. Compare it with the sensor before the same catalyst (PID $14).
+ideal: Once the catalyst is hot and the engine is running steadily, the downstream signal usually changes more slowly than the upstream signal.
+meaning: If both signals repeatedly rise and fall together, check for exhaust leaks and sensor faults as well as a catalyst efficiency code (P0420). A single reading cannot diagnose the catalyst.
+note: View from the right side with the fender and heat shields omitted. Check PID $13 for this position.
 
 == PID $16
 like: PID $14
+map: o2
+function: Measures oxygen farther along the exhaust on the selected bank.
+why: Some exhaust systems monitor additional catalyst stages.
+values: Narrowband oxygen sensor voltage.
 name: Oxygen sensor bank 1, sensor 3
 api: OBD_GET_O2_B1S3
 role: Third sensor on bank 1, further down the exhaust. Only on engines with more than one catalyst per bank.
@@ -379,16 +376,26 @@ role: Fourth sensor on bank 1. Rare on passenger cars.
 like: PID $14
 name: Oxygen sensor bank 2, sensor 1 (before the catalyst)
 api: OBD_GET_O2_B2S1
-role: Bank 2 (cylinders 4-6), before the catalyst. It drives the bank 2 fuel trims (PID $08 / $09).
+map: o2_21
+function: Measures oxygen in the exhaust from bank 2 before it enters the catalytic converter.
+why: The computer uses this feedback to adjust fuel delivery for bank 2. See fuel trims $08 and $09.
+role: Follow the teal B2S1 marker on the exhaust path from cylinders 4–6 at the windshield end. The probe tip sits in the exhaust stream before the orange catalyst.
+values: A warm narrowband sensor typically reads near 0.1 V with excess oxygen and near 0.9 V with little oxygen.
+ideal: In closed loop at warm idle, expect repeated swings between low and high voltage.
+meaning: A steady signal can reflect the mixture, a cold probe or a sensor circuit fault. Check fuel system status ($03) and compare the other bank under the same conditions.
+note: View from the right side with the fender and heat shields omitted. Check PID $13 for this position.
 
 == PID $19
 like: PID $15
 name: Oxygen sensor bank 2, sensor 2 (after the catalyst)
 api: OBD_GET_O2_B2S2
-role: Bank 2 (cylinders 4-6), after the catalyst (the monitor probe). It does not regulate the mixture.
-meaning: Switching like the sensor before the catalyst: catalyst worn (P0430).
-  Stuck at 0.45 V on a warm engine: sensor not heated or open circuit.
-  Stuck low: exhaust leak before the sensor sucks in air.
+map: o2_22
+function: Measures oxygen in the exhaust from bank 2 after it leaves the catalytic converter.
+role: Follow the teal B2S2 marker on the exhaust path from cylinders 4–6 at the windshield end. The probe sits downstream of the orange catalyst.
+values: This narrowband probe reports voltage. Compare it with the sensor before the same catalyst (PID $18).
+ideal: Once the catalyst is hot and the engine is running steadily, the downstream signal usually changes more slowly than the upstream signal.
+meaning: If both signals repeatedly rise and fall together, check for exhaust leaks and sensor faults as well as a catalyst efficiency code (P0430). A single reading cannot diagnose the catalyst.
+note: View from the right side with the fender and heat shields omitted. Check PID $13 for this position.
 
 == PID $1A
 like: PID $16
@@ -407,17 +414,19 @@ sid: $01
 kind: Function
 name: OBD requirements of the vehicle
 api: OBD_GET_OBD_STANDARD
-map: dme
-function: The emission regulation the car was built to.
+map: standard
+function: Identifies the diagnostic standard the engine computer reports. EOBD is the European on-board diagnostics standard.
 why: Explains which services and monitors a car must support: an EOBD car of 2000 has fewer than a US OBD II car.
 role: A constant in the DME.
 values: uint8_t code: 1 OBD II (CARB), 2 OBD (EPA), 3 OBD and OBD II, 6 EOBD, 7 EOBD and OBD II, 9 EOBD, OBD and OBD II, ...
 ideal: Euro 320Ci of 2000: 6 (EOBD) or 7 (EOBD and OBD II).
-meaning: Not a fault indicator.
+meaning: The scanner shows one example. Use PID $00 to find out which individual readings the car offers.
 note: Supported.
 
 == PID $1D
 like: PID $13
+map: o2
+role: Each bank has up to two sensor positions.
 name: Oxygen sensors present (4 banks)
 api: OBD_GET_O2_SENSORS_PRESENT_4BANKS
 function: Which O2 sensors the car has, for engines with up to 4 banks of 2 sensors (V8, V12). A car reports either PID $13 or PID $1D, never both.
@@ -828,13 +837,13 @@ sid: $01
 kind: Sensor
 name: Ambient air temperature
 api: OBD_GET_AMBIENT_AIR_TEMP
-map: ambient
-function: Temperature of the air outside, from the sensor in the front bumper (the one the cluster shows).
-why: Lets the DME judge if the intake air or coolant readings are plausible.
-role: Read by the instrument cluster.
-values: int16_t, °C, −40 to 215.
-ideal: Matches the cluster display.
-meaning: Reads high in slow traffic (heat from the radiator): normal.
+map: outside_probe
+function: Shows the temperature of the air outside the car.
+why: After the car sits overnight, outside temperature gives you a reference for checking the coolant and intake air readings.
+role: The outside air sensor (1) clips into the plastic shield (2) below the front bumper, ahead of the left front wheel. It feeds the dashboard display.
+values: PID $46 reports −40 to 215 °C when available.
+ideal: After driving in open air, the reading should be close to the local outdoor temperature.
+meaning: A warm road and engine heat can raise the reading in slow traffic. If the dashboard shows a temperature but this service is unavailable, the sensor may still be working normally.
 note: Usually not reported by the MS42 (the sensor belongs to the cluster).
 
 == PID $47
@@ -1121,6 +1130,9 @@ note: Not reported: SAE J1979 added it after the M52TU (car of 2000).
 like: PID $00
 sid: $01 J1979
 name: PIDs supported [$61-$80]
+role: Stored in the DME (MS42 on the M52TU). It never changes for a given software version.
+why: Tells a scan tool or a gauge what it may ask for. libOBD2 reads these lists at init and refuses a value the car does not have.
+map: dme
 api: (PID $60, not in libOBD2 yet)
 function: A bit map of the $01 values the control unit can report for PIDs $61-$80: bit 31 = PID $61, bit 0 = PID $80.
 values: uint32_t bit mask, 4 bytes. Bit 0 set means the next range ($80) is supported too.
@@ -1195,6 +1207,8 @@ note: Not reported: SAE J1979 added it after the M52TU (car of 2000).
 
 == PID $66
 like: PID $10
+map: hfm
+role: Each meter measures air entering its own intake path.
 sid: $01 J1979
 name: Mass air flow sensors A and B
 api: (PID $66, not in libOBD2 yet)
@@ -1205,17 +1219,21 @@ note: Not reported: SAE J1979 added it after the M52TU (car of 2000).
 
 == PID $67
 like: PID $05
+map: ect
 sid: $01 J1979
 name: Engine coolant temperature sensors 1 and 2
 api: (PID $67, not in libOBD2 yet)
 read: 
 function: Coolant temperature from up to two sensors (e.g. engine outlet and radiator outlet).
+role: Comparing the two readings can show how much the coolant cools as it passes through the radiator when the sensors are at the engine and radiator outlets.
 values: Byte A supported bits; sensor 1 and 2 as int16_t, °C, −40 to 215.
 meaning: Large difference between the sensors on a warm engine: thermostat or flow problem, or one sensor faulty.
 note: Not reported: SAE J1979 added it after the M52TU (car of 2000).
 
 == PID $68
 like: PID $0F
+map: iat
+role: Multiple sensors can track air temperature at different points along the intake.
 sid: $01 J1979
 name: Intake air temperature sensors
 api: (PID $68, not in libOBD2 yet)
@@ -1506,6 +1524,9 @@ note: Not reported: SAE J1979 added it after the M52TU (car of 2000).
 like: PID $00
 sid: $01 J1979
 name: PIDs supported [$81-$A0]
+role: Stored in the DME (MS42 on the M52TU). It never changes for a given software version.
+why: Tells a scan tool or a gauge what it may ask for. libOBD2 reads these lists at init and refuses a value the car does not have.
+map: dme
 api: (PID $80, not in libOBD2 yet)
 function: A bit map of the $01 values the control unit can report for PIDs $81-$A0: bit 31 = PID $81, bit 0 = PID $A0.
 values: uint32_t bit mask, 4 bytes. Bit 0 set means the next range ($A0) is supported too.
@@ -1738,6 +1759,9 @@ note: Not reported: SAE J1979 added it after the M52TU (car of 2000).
 like: PID $00
 sid: $01 J1979
 name: PIDs supported [$A1-$C0]
+role: Stored in the DME (MS42 on the M52TU). It never changes for a given software version.
+why: Tells a scan tool or a gauge what it may ask for. libOBD2 reads these lists at init and refuses a value the car does not have.
+map: dme
 api: (PID $A0, not in libOBD2 yet)
 function: A bit map of the $01 values the control unit can report for PIDs $A1-$C0: bit 31 = PID $A1, bit 0 = PID $C0.
 values: uint32_t bit mask, 4 bytes. Bit 0 set means the next range ($C0) is supported too.
@@ -1818,6 +1842,9 @@ note: Not reported: SAE J1979 added it after the M52TU (car of 2000).
 like: PID $00
 sid: $01 J1979
 name: PIDs supported [$C1-$E0]
+role: Stored in the DME (MS42 on the M52TU). It never changes for a given software version.
+why: Tells a scan tool or a gauge what it may ask for. libOBD2 reads these lists at init and refuses a value the car does not have.
+map: dme
 api: (PID $C0, not in libOBD2 yet)
 function: A bit map of the $01 values the control unit can report for PIDs $C1-$E0: bit 31 = PID $C1, bit 0 = PID $E0.
 values: uint32_t bit mask, 4 bytes. Bit 0 set means the next range ($E0) is supported too.
@@ -1860,13 +1887,13 @@ sid: $02
 kind: Function
 name: Freeze frame: DTC that stored it
 api: OBD_GET_FF_DTC
-map: dme
+map: fault_frame
 function: The trouble code that stored freeze frame 0. Read it first: the other freeze frame values belong to this fault.
 why: The freeze frame shows the conditions the fault appeared in: cold or warm, idle or load, which bank.
-role: Stored once by the DME with the first emission fault, erased when the DTCs are cleared.
+role: The engine computer saves a snapshot when a qualifying fault occurs. Clearing codes also erases the snapshot.
 values: uint16_t DTC, 0 = no freeze frame. Shown as text with LibOBD2_DtcToString(), e.g. P0171.
-ideal: 0 (no freeze frame, no fault).
-meaning: Example: P0171 stored at idle, warm, trims +25 %: vacuum leak; at full load: fuel delivery.
+ideal: If there is no snapshot, the scanner may report zero.
+meaning: The example shows P0171 at a warm idle. Compare the saved fuel corrections with current readings under similar conditions.
 note: Supported.
 
 == SID $02 · PID $05
@@ -1874,7 +1901,7 @@ like: SID $02 · PID $02
 kind: Sensor
 name: Freeze frame: engine coolant temperature
 api: OBD_GET_FF_COOLANT_TEMP
-map: ect
+map: ect_m52tu
 function: The coolant temperature when the fault was stored (PID $05 at that moment).
 values: int16_t, °C, −40 to 215.
 ideal: Read with the DTC: tells whether the fault appeared on a cold or a warm engine.
@@ -1886,7 +1913,7 @@ like: SID $02 · PID $02
 kind: Sensor
 name: Freeze frame: engine speed
 api: OBD_GET_FF_ENGINE_RPM
-map: crank
+map: rpm_m52
 function: The engine speed when the fault was stored (PID $0C at that moment).
 values: float, rpm, 0 to 16383.75.
 ideal: Read with the DTC: idle, cruise or high revs.
@@ -1898,7 +1925,7 @@ like: SID $02 · PID $02
 kind: Sensor
 name: Freeze frame: vehicle speed
 api: OBD_GET_FF_VEHICLE_SPEED
-map: speed
+map: wheel_pickup
 function: The road speed when the fault was stored (PID $0D at that moment).
 values: uint8_t, km/h, 0-255.
 ideal: Read with the DTC: standing or driving.
@@ -1908,7 +1935,7 @@ meaning: 0 km/h: the fault appeared at a standstill (idle, warm-up).
 like: SID $02 · PID $02
 name: Freeze frame: fuel system status
 api: OBD_GET_FF_FUEL_SYSTEM_STATUS
-map: o2
+map: closed_loop
 function: Whether the DME was in open or closed loop when the fault was stored (PID $03 at that moment).
 values: libobd2_fuel_system_status_t, LIBOBD2_FUELSYS_* bits.
 ideal: Closed loop for faults that appeared on a warm engine.
@@ -1919,7 +1946,7 @@ meaning: Open loop: the fuel trims of this freeze frame do not mean much.
 like: SID $02 · PID $02
 name: Freeze frame: calculated engine load
 api: OBD_GET_FF_ENGINE_LOAD
-map: load
+map: engine_load
 function: The engine load when the fault was stored (PID $04 at that moment).
 values: float, %, 0-100.
 ideal: Read with the DTC: idle (about 20 %), part load or full load.
@@ -1929,8 +1956,8 @@ meaning: Low load and lean code: vacuum leak. High load and lean code: fuel deli
 like: SID $02 · PID $02
 name: Freeze frame: short term fuel trim, bank 1
 api: OBD_GET_FF_SHORT_FUEL_TRIM_BANK1
-map: trims
-function: The short term fuel trim of bank 1 when the fault was stored (PID $06 at that moment).
+map: trim_6
+function: The short-term adjustment for bank 1 at the instant the fault was recorded. The image identifies the injectors. The saved number stays fixed.
 values: float, %, −100 to 99.2.
 ideal: Within ±10 %.
 meaning: Large together with the long term trim: the mixture fault was on bank 1.
@@ -1938,6 +1965,7 @@ meaning: Large together with the long term trim: the mixture fault was on bank 1
 == SID $02 · PID $07
 like: SID $02 · PID $06
 name: Freeze frame: long term fuel trim, bank 1
+map: trim_7
 api: OBD_GET_FF_LONG_FUEL_TRIM_BANK1
 function: The long term fuel trim of bank 1 when the fault was stored (PID $07 at that moment).
 meaning: Above +20 % with a P0171: lean on bank 1 (vacuum leak if at idle, fuel delivery if at load).
@@ -1945,13 +1973,15 @@ meaning: Above +20 % with a P0171: lean on bank 1 (vacuum leak if at idle, fuel 
 == SID $02 · PID $08
 like: SID $02 · PID $06
 name: Freeze frame: short term fuel trim, bank 2
+map: trim_8
 api: OBD_GET_FF_SHORT_FUEL_TRIM_BANK2
-function: The short term fuel trim of bank 2 when the fault was stored (PID $08 at that moment).
+function: The short-term adjustment for bank 2 at the instant the fault was recorded. The image identifies the injectors. The saved number stays fixed.
 meaning: Large together with the long term trim: the mixture fault was on bank 2.
 
 == SID $02 · PID $09
 like: SID $02 · PID $06
 name: Freeze frame: long term fuel trim, bank 2
+map: trim_9
 api: OBD_GET_FF_LONG_FUEL_TRIM_BANK2
 function: The long term fuel trim of bank 2 when the fault was stored (PID $09 at that moment).
 meaning: Above +20 % with a P0174: lean on bank 2. Both banks high: the cause is common to both.
@@ -1960,6 +1990,7 @@ meaning: Above +20 % with a P0174: lean on bank 2. Both banks high: the cause is
 like: SID $02 · PID $02
 kind: Sensor
 name: Freeze frame: intake manifold pressure
+role: Stored once by the DME with the first emission fault, erased when the DTCs are cleared.
 api: OBD_GET_FF_INTAKE_MAP
 map: load
 function: The intake manifold pressure when the fault was stored (PID $0B at that moment).
@@ -1973,7 +2004,7 @@ like: SID $02 · PID $02
 kind: Sensor
 name: Freeze frame: intake air temperature
 api: OBD_GET_FF_INTAKE_AIR_TEMP
-map: iat
+map: iat_m52
 function: The intake air temperature when the fault was stored (PID $0F at that moment).
 values: int16_t, °C, −40 to 215.
 ideal: Read with the DTC and the coolant temperature: a cold start has both close to the outside temperature.
@@ -1986,32 +2017,33 @@ sid: $03
 kind: Function
 name: Stored trouble codes
 api: OBD_GET_STORED_DTCS
-map: cluster
+map: saved_fault
 read: dtc-stored
-function: The faults the DME confirmed: each stored code turned the check engine lamp (MIL) on.
-why: The starting point of every diagnosis.
-role: Kept in the DME's fault memory; BMW's own codes (more detail) need a BMW tool, the OBD codes are the P-codes.
+function: Lists emissions faults the engine computer has confirmed. A stored code can remain after the warning light goes out.
+why: Record the codes and any freeze frame before clearing them. A code describes a condition and helps narrow the search.
+role: The engine computer stores these codes. A BMW diagnostic tool may also show more detailed manufacturer codes.
 values: uint16_t list, responseLen = 2 per code; shown as text with LibOBD2_DtcToString(), e.g. P0171.
 ideal: Empty list.
-meaning: Common on the M52TU: P0171 / P0174 lean (vacuum leak, CCV), P0300-P0306 misfire (coils, plugs), P0420 / P0430 catalyst, P0130-P0161 O2 sensors, P1083 / P1085 lean at idle.
+meaning: P0171 means the mixture was too lean on bank 1. Compare both banks and check the saved engine speed and load for clues.
 note: Supported.
 
 == SID $07
 like: SID $03
 sid: $07
 name: Pending trouble codes
+map: pending_fault
 api: OBD_GET_PENDING_DTCS
 read: dtc-pending
-function: Faults seen in the current or last drive cycle but not confirmed yet: the MIL is still off.
+function: Shows faults detected recently that may still need confirmation. A pending code can appear before the warning light comes on.
 why: Shows a fault early, and tells after a repair whether it came back before the MIL does.
 values: uint16_t list, same format as SID $03.
-meaning: A pending code that becomes stored on the next drive: the fault is real.
-  A pending code that disappears after a few drives: an intermittent fault.
+meaning: If the condition repeats, a pending code may become confirmed. Check whether the relevant self-test has run again.
 
 == SID $0A
 like: SID $03
 sid: $0A
 name: Permanent trouble codes
+map: cluster
 api: OBD_GET_PERMANENT_DTCS
 read: dtc-permanent
 function: Stored codes that a tester cannot clear: only the DME erases them once its monitor has passed again.
@@ -2026,14 +2058,14 @@ sid: $04
 kind: Function
 name: Clear trouble codes
 api: OBD_CLEAR_DTCS
-map: dme
+map: clear_fault
 read: dtc-clear
-function: Erases the stored and pending codes, the freeze frame and the test results, and turns the MIL off.
+function: Clears emissions trouble codes and their freeze frames. It also resets readiness for many self-tests.
 why: After a repair, to check that the fault does not come back.
-role: Resets every monitor to incomplete: the car fails an inspection until it has been driven enough. Use it from the Fault codes page.
+role: Save the codes and snapshot first. After clearing, some tests need specific driving conditions before they can finish again.
 values: No data, responseLen = 0.
 ideal: Engine off, ignition on.
-meaning: The code returns: the fault is still there.
+meaning: Clearing the record does not repair the cause. A fault can return when the test runs again.
 note: Supported. Engine off, ignition on.
 
 # ===================================================================================== $05 $06 $08 tests
@@ -2043,144 +2075,145 @@ sid: $05
 kind: Function
 name: O2 sensor test: rich to lean threshold voltage (constant)
 api: LibOBD2_RequestO2SensorTest()
-map: o2
+map: lambda_test1
 function: The O2 sensor voltage the DME treats as the switch from rich to lean. Asked per sensor: the request names the O2 sensor (one bit as in PID $13).
 why: The DME's reference for the switch time and voltage tests.
-role: Test ID $01 of the O2 sensor monitor, defined by ISO 15031-5 Annex C. Run by the DME on non-CAN cars like the E46.
+role: The example trace shows sensor voltage over time, moving from left to right. See PID $13 to locate the probes.
 values: libobd2_o2_test_t: value in V, 0-1.275 V (0.005 V per bit); constants have no limits.
 ideal: About 0.45 V.
 meaning: A constant: the reference the calculated tests are measured against, not a fault indicator.
-note: Check with LibOBD2_RequestSupportedTids().
+note: Check which tests the MS42 reports for the selected sensor. The graph illustrates the measurement and uses no live data.
 
 == SID $05 · TID $02
 sid: $05
 kind: Function
 name: O2 sensor test: lean to rich threshold voltage (constant)
 api: LibOBD2_RequestO2SensorTest()
-map: o2
+map: lambda_test2
 function: The O2 sensor voltage the DME treats as the switch from lean to rich. Asked per sensor: the request names the O2 sensor (one bit as in PID $13).
 why: The DME's reference for the switch time and voltage tests.
-role: Test ID $02 of the O2 sensor monitor, defined by ISO 15031-5 Annex C. Run by the DME on non-CAN cars like the E46.
+role: The example trace shows sensor voltage over time, moving from left to right. See PID $13 to locate the probes.
 values: libobd2_o2_test_t: value in V, 0-1.275 V (0.005 V per bit); constants have no limits.
 ideal: About 0.45 V.
 meaning: A constant: the reference the calculated tests are measured against, not a fault indicator.
-note: Check with LibOBD2_RequestSupportedTids().
+note: Check which tests the MS42 reports for the selected sensor. The graph illustrates the measurement and uses no live data.
 
 == SID $05 · TID $03
 sid: $05
 kind: Function
 name: O2 sensor test: low sensor voltage for switch time calculation (constant)
 api: LibOBD2_RequestO2SensorTest()
-map: o2
+map: lambda_test3
 function: The lower voltage between which the switch time is measured. Asked per sensor: the request names the O2 sensor (one bit as in PID $13).
 why: The DME's reference for the switch time and voltage tests.
-role: Test ID $03 of the O2 sensor monitor, defined by ISO 15031-5 Annex C. Run by the DME on non-CAN cars like the E46.
+role: The example trace shows sensor voltage over time, moving from left to right. See PID $13 to locate the probes.
 values: libobd2_o2_test_t: value in V, 0-1.275 V (0.005 V per bit); constants have no limits.
 ideal: About 0.3 V.
 meaning: A constant: the reference the calculated tests are measured against, not a fault indicator.
-note: Check with LibOBD2_RequestSupportedTids().
+note: Check which tests the MS42 reports for the selected sensor. The graph illustrates the measurement and uses no live data.
 
 == SID $05 · TID $04
 sid: $05
 kind: Function
 name: O2 sensor test: high sensor voltage for switch time calculation (constant)
 api: LibOBD2_RequestO2SensorTest()
-map: o2
+map: lambda_test4
 function: The upper voltage between which the switch time is measured. Asked per sensor: the request names the O2 sensor (one bit as in PID $13).
 why: The DME's reference for the switch time and voltage tests.
-role: Test ID $04 of the O2 sensor monitor, defined by ISO 15031-5 Annex C. Run by the DME on non-CAN cars like the E46.
+role: The example trace shows sensor voltage over time, moving from left to right. See PID $13 to locate the probes.
 values: libobd2_o2_test_t: value in V, 0-1.275 V (0.005 V per bit); constants have no limits.
 ideal: About 0.6 V.
 meaning: A constant: the reference the calculated tests are measured against, not a fault indicator.
-note: Check with LibOBD2_RequestSupportedTids().
+note: Check which tests the MS42 reports for the selected sensor. The graph illustrates the measurement and uses no live data.
 
 == SID $05 · TID $05
 sid: $05
 kind: Function
 name: O2 sensor test: rich to lean switch time (calculated)
 api: LibOBD2_RequestO2SensorTest()
-map: o2
+map: lambda_test5
 function: How long the sensor took to fall from the high to the low voltage when the mixture went lean. Asked per sensor: the request names the O2 sensor (one bit as in PID $13).
 why: Shows an ageing O2 sensor before it sets a code.
-role: Test ID $05 of the O2 sensor monitor, defined by ISO 15031-5 Annex C. Run by the DME on non-CAN cars like the E46.
+role: The example trace shows sensor voltage over time, moving from left to right. See PID $13 to locate the probes.
 values: libobd2_o2_test_t: value in s, 0-1.02 s (0.004 s per bit), minimum and maximum limit, passed.
 ideal: Under about 0.1 s on a good sensor. Inside the limits the car reports.
 meaning: Outside its limits, or close to them: the sensor is ageing (slow, lazy signal). Replace it before it sets a code.
-note: Check with LibOBD2_RequestSupportedTids().
+note: Check which tests the MS42 reports for the selected sensor. The graph illustrates the measurement and uses no live data.
 
 == SID $05 · TID $06
 sid: $05
 kind: Function
 name: O2 sensor test: lean to rich switch time (calculated)
 api: LibOBD2_RequestO2SensorTest()
-map: o2
+map: lambda_test6
 function: How long the sensor took to rise from the low to the high voltage when the mixture went rich. Asked per sensor: the request names the O2 sensor (one bit as in PID $13).
 why: Shows an ageing O2 sensor before it sets a code.
-role: Test ID $06 of the O2 sensor monitor, defined by ISO 15031-5 Annex C. Run by the DME on non-CAN cars like the E46.
+role: The example trace shows sensor voltage over time, moving from left to right. See PID $13 to locate the probes.
 values: libobd2_o2_test_t: value in s, 0-1.02 s (0.004 s per bit), minimum and maximum limit, passed.
 ideal: Under about 0.1 s on a good sensor. Inside the limits the car reports.
 meaning: Outside its limits, or close to them: the sensor is ageing (slow, lazy signal). Replace it before it sets a code.
-note: Check with LibOBD2_RequestSupportedTids().
+note: Check which tests the MS42 reports for the selected sensor. The graph illustrates the measurement and uses no live data.
 
 == SID $05 · TID $07
 sid: $05
 kind: Function
 name: O2 sensor test: minimum sensor voltage for test cycle (calculated)
 api: LibOBD2_RequestO2SensorTest()
-map: o2
+map: lambda_test7
 function: The lowest voltage the sensor reached during the test. Asked per sensor: the request names the O2 sensor (one bit as in PID $13).
 why: Shows an ageing O2 sensor before it sets a code.
-role: Test ID $07 of the O2 sensor monitor, defined by ISO 15031-5 Annex C. Run by the DME on non-CAN cars like the E46.
+role: The example trace shows sensor voltage over time, moving from left to right. See PID $13 to locate the probes.
 values: libobd2_o2_test_t: value in V, 0-1.275 V (0.005 V per bit), minimum and maximum limit, passed.
 ideal: Below about 0.2 V. Inside the limits the car reports.
 meaning: Outside its limits, or close to them: the sensor is ageing (slow, lazy signal). Replace it before it sets a code.
-note: Check with LibOBD2_RequestSupportedTids().
+note: Check which tests the MS42 reports for the selected sensor. The graph illustrates the measurement and uses no live data.
 
 == SID $05 · TID $08
 sid: $05
 kind: Function
 name: O2 sensor test: maximum sensor voltage for test cycle (calculated)
 api: LibOBD2_RequestO2SensorTest()
-map: o2
+map: lambda_test8
 function: The highest voltage the sensor reached during the test. Asked per sensor: the request names the O2 sensor (one bit as in PID $13).
 why: Shows an ageing O2 sensor before it sets a code.
-role: Test ID $08 of the O2 sensor monitor, defined by ISO 15031-5 Annex C. Run by the DME on non-CAN cars like the E46.
+role: The example trace shows sensor voltage over time, moving from left to right. See PID $13 to locate the probes.
 values: libobd2_o2_test_t: value in V, 0-1.275 V (0.005 V per bit), minimum and maximum limit, passed.
 ideal: Above about 0.7 V. Inside the limits the car reports.
 meaning: Outside its limits, or close to them: the sensor is ageing (slow, lazy signal). Replace it before it sets a code.
-note: Check with LibOBD2_RequestSupportedTids().
+note: Check which tests the MS42 reports for the selected sensor. The graph illustrates the measurement and uses no live data.
 
 == SID $05 · TID $09
 sid: $05
 kind: Function
 name: O2 sensor test: time between sensor transitions (calculated)
 api: LibOBD2_RequestO2SensorTest()
-map: o2
+map: lambda_test9
 function: The time between two switches of the sensor. Asked per sensor: the request names the O2 sensor (one bit as in PID $13).
 why: Shows an ageing O2 sensor before it sets a code.
-role: Test ID $09 of the O2 sensor monitor, defined by ISO 15031-5 Annex C. Run by the DME on non-CAN cars like the E46.
+role: The example trace shows sensor voltage over time, moving from left to right. See PID $13 to locate the probes.
 values: libobd2_o2_test_t: value in s, 0-10.2 s (0.04 s per bit), minimum and maximum limit, passed.
 ideal: About 1 s at idle, shorter at higher revs. Inside the limits the car reports.
 meaning: Outside its limits, or close to them: the sensor is ageing (slow, lazy signal). Replace it before it sets a code.
-note: Check with LibOBD2_RequestSupportedTids().
+note: Check which tests the MS42 reports for the selected sensor. The graph illustrates the measurement and uses no live data.
 
 == SID $05 · TID $0A
 sid: $05
 kind: Function
 name: O2 sensor test: sensor period (calculated)
 api: LibOBD2_RequestO2SensorTest()
-map: o2
+map: lambda_test10
 function: The time of one full rich-lean-rich cycle of the sensor. Asked per sensor: the request names the O2 sensor (one bit as in PID $13).
 why: Shows an ageing O2 sensor before it sets a code.
-role: Test ID $0A of the O2 sensor monitor, defined by ISO 15031-5 Annex C. Run by the DME on non-CAN cars like the E46.
+role: The example trace shows sensor voltage over time, moving from left to right. See PID $13 to locate the probes.
 values: libobd2_o2_test_t: value in s, 0-10.2 s (0.04 s per bit), minimum and maximum limit, passed.
 ideal: About 1-2 s at idle. Inside the limits the car reports.
 meaning: Outside its limits, or close to them: the sensor is ageing (slow, lazy signal). Replace it before it sets a code.
-note: Check with LibOBD2_RequestSupportedTids().
+note: Check which tests the MS42 reports for the selected sensor. The graph illustrates the measurement and uses no live data.
 
 == SID $05 · TID $21-$FF
 like: SID $05 · TID $05
 name: O2 sensor tests: manufacturer-defined
+map: o2_all
 function: Test IDs the manufacturer defines. ISO 15031-5 fixes their units by range: $21-$2F seconds (0-1.02 s), $30-$3F seconds (0-10.2 s), $41-$4F volts (0-1.275 V), $50-$5F volts (0-12.75 V), $61-$6F hertz, $70-$7F counts; $81-$FF manufacturer units.
 why: Extra O2 sensor checks the DME runs, e.g. heater current or response under load.
 role: Manufacturer-defined test IDs of the O2 sensor monitor (ISO 15031-5 Annex C).
@@ -2192,102 +2225,147 @@ sid: $06
 kind: Function
 name: OBD monitor IDs supported
 api: LibOBD2_RequestSupportedTids()
-map: monitor
+map: tests_ms42
 function: Bit maps of the monitor IDs the vehicle reports test results for: MIDs $00, $20, $40 ... $E0, 32 IDs each.
 why: Tells which of the monitor results below exist on this car.
 role: Answered by every control unit that reports $06 results.
 values: uint32_t bit mask per range: bit 31 = first MID of the range, bit 0 = next range supported.
 ideal: Lists every monitor the car has.
 meaning: Not answered: the car does not support $06 (common on early EOBD cars).
-note: Check with LibOBD2_RequestSupportedTids(). On non-CAN cars like the E46, test and component IDs are manufacturer-defined.
+note: The MS42 uses BMW-specific test IDs. Check the actual ECU response before using this example. A missing result alone does not indicate a fault.
 
 == SID $06 · MID $01
 sid: $06
 kind: Function
 name: Oxygen sensor monitor bank 1, sensor 1
 api: LibOBD2_RequestMonitorTests()
-map: o2
+map: o2_11
 function: Results of the O2 sensor monitor for this sensor: switch times, voltages and response, each with its limit.
 why: Shows an ageing O2 sensor before it sets a code.
 role: Bank 1, sensor 1: before the catalyst.
 values: libobd2_monitor_test_t per test: test ID, component, value, minimum or maximum limit, passed. Value and limit are in the scaling of ISO 15031-5 Annex E; compare them, the unit depends on the test.
 ideal: Every test passed, value well inside its limit.
-meaning: A result close to its limit: the sensor is slow or lazy and will fail soon (P0133, P0153 ...).
-note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+meaning: Compare the result with the limits for that sensor. A value near a limit alone cannot predict when a sensor will fail.
+note: The MS42 uses BMW-specific test IDs. Check the actual ECU response before using this example. A missing result alone does not indicate a fault.
 
 == SID $06 · MID $02
 like: SID $06 · MID $01
 name: Oxygen sensor monitor bank 1, sensor 2
+meaning: Compare the result with the limits for that sensor. A value near a limit alone cannot predict when a sensor will fail.
+note: The MS42 uses BMW-specific test IDs. Check the actual ECU response before using this example. A missing result alone does not indicate a fault.
+map: o2_12
 role: Bank 1, sensor 2: after the catalyst.
 
 == SID $06 · MID $03
 like: SID $06 · MID $01
 name: Oxygen sensor monitor bank 1, sensor 3
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+meaning: A result close to its limit: the sensor is slow or lazy and will fail soon (P0133, P0153 ...).
+map: o2
 role: Bank 1, sensor 3: further down the exhaust.
 
 == SID $06 · MID $04
 like: SID $06 · MID $01
 name: Oxygen sensor monitor bank 1, sensor 4
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+meaning: A result close to its limit: the sensor is slow or lazy and will fail soon (P0133, P0153 ...).
+map: o2
 role: Bank 1, sensor 4: further down the exhaust.
 
 == SID $06 · MID $05
 like: SID $06 · MID $01
 name: Oxygen sensor monitor bank 2, sensor 1
+meaning: Compare the result with the limits for that sensor. A value near a limit alone cannot predict when a sensor will fail.
+note: The MS42 uses BMW-specific test IDs. Check the actual ECU response before using this example. A missing result alone does not indicate a fault.
+map: o2_21
 role: Bank 2, sensor 1: before the catalyst.
 
 == SID $06 · MID $06
 like: SID $06 · MID $01
 name: Oxygen sensor monitor bank 2, sensor 2
+meaning: Compare the result with the limits for that sensor. A value near a limit alone cannot predict when a sensor will fail.
+note: The MS42 uses BMW-specific test IDs. Check the actual ECU response before using this example. A missing result alone does not indicate a fault.
+map: o2_22
 role: Bank 2, sensor 2: after the catalyst.
 
 == SID $06 · MID $07
 like: SID $06 · MID $01
 name: Oxygen sensor monitor bank 2, sensor 3
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+meaning: A result close to its limit: the sensor is slow or lazy and will fail soon (P0133, P0153 ...).
+map: o2
 role: Bank 2, sensor 3: further down the exhaust.
 
 == SID $06 · MID $08
 like: SID $06 · MID $01
 name: Oxygen sensor monitor bank 2, sensor 4
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+meaning: A result close to its limit: the sensor is slow or lazy and will fail soon (P0133, P0153 ...).
+map: o2
 role: Bank 2, sensor 4: further down the exhaust.
 
 == SID $06 · MID $09
 like: SID $06 · MID $01
 name: Oxygen sensor monitor bank 3, sensor 1
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+meaning: A result close to its limit: the sensor is slow or lazy and will fail soon (P0133, P0153 ...).
+map: o2
 role: Bank 3, sensor 1: before the catalyst. Only on engines with more than two banks.
 
 == SID $06 · MID $0A
 like: SID $06 · MID $01
 name: Oxygen sensor monitor bank 3, sensor 2
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+meaning: A result close to its limit: the sensor is slow or lazy and will fail soon (P0133, P0153 ...).
+map: o2
 role: Bank 3, sensor 2: after the catalyst. Only on engines with more than two banks.
 
 == SID $06 · MID $0B
 like: SID $06 · MID $01
 name: Oxygen sensor monitor bank 3, sensor 3
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+meaning: A result close to its limit: the sensor is slow or lazy and will fail soon (P0133, P0153 ...).
+map: o2
 role: Bank 3, sensor 3: further down the exhaust. Only on engines with more than two banks.
 
 == SID $06 · MID $0C
 like: SID $06 · MID $01
 name: Oxygen sensor monitor bank 3, sensor 4
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+meaning: A result close to its limit: the sensor is slow or lazy and will fail soon (P0133, P0153 ...).
+map: o2
 role: Bank 3, sensor 4: further down the exhaust. Only on engines with more than two banks.
 
 == SID $06 · MID $0D
 like: SID $06 · MID $01
 name: Oxygen sensor monitor bank 4, sensor 1
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+meaning: A result close to its limit: the sensor is slow or lazy and will fail soon (P0133, P0153 ...).
+map: o2
 role: Bank 4, sensor 1: before the catalyst. Only on engines with more than two banks.
 
 == SID $06 · MID $0E
 like: SID $06 · MID $01
 name: Oxygen sensor monitor bank 4, sensor 2
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+meaning: A result close to its limit: the sensor is slow or lazy and will fail soon (P0133, P0153 ...).
+map: o2
 role: Bank 4, sensor 2: after the catalyst. Only on engines with more than two banks.
 
 == SID $06 · MID $0F
 like: SID $06 · MID $01
 name: Oxygen sensor monitor bank 4, sensor 3
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+meaning: A result close to its limit: the sensor is slow or lazy and will fail soon (P0133, P0153 ...).
+map: o2
 role: Bank 4, sensor 3: further down the exhaust. Only on engines with more than two banks.
 
 == SID $06 · MID $10
 like: SID $06 · MID $01
 name: Oxygen sensor monitor bank 4, sensor 4
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+meaning: A result close to its limit: the sensor is slow or lazy and will fail soon (P0133, P0153 ...).
+map: o2
 role: Bank 4, sensor 4: further down the exhaust. Only on engines with more than two banks.
 
 == SID $06 · MID $21
@@ -2295,28 +2373,34 @@ sid: $06
 kind: Function
 name: Catalyst monitor bank 1
 api: LibOBD2_RequestMonitorTests()
-map: cats
+map: cat_bank1
 function: Results of the catalyst efficiency monitor: how well the catalyst stores oxygen, judged from the sensor after it.
 why: Shows how close the catalyst is to failing the efficiency limit (P0420 / P0430).
-role: Bank 1 catalyst (cylinders 1-3 on the M54).
+role: The orange label identifies the bank 1 catalyst. The computer compares oxygen sensor signals before and after the catalyst.
 values: libobd2_monitor_test_t per test: test ID, component, value, minimum or maximum limit, passed. Value and limit are in the scaling of ISO 15031-5 Annex E; compare them, the unit depends on the test.
 ideal: Every test passed, value well inside its limit.
 meaning: Close to its limit: catalyst ageing. Rule out a slow sensor after the catalyst and exhaust leaks first.
-note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+note: The MS42 uses BMW-specific test IDs. Check the actual ECU response before using this example. A missing result alone does not indicate a fault.
 
 == SID $06 · MID $22
 like: SID $06 · MID $21
 name: Catalyst monitor bank 2
-role: Bank 2 catalyst.
+note: The MS42 uses BMW-specific test IDs. Check the actual ECU response before using this example. A missing result alone does not indicate a fault.
+map: cat_bank2
+role: The orange label identifies the bank 2 catalyst. The computer compares oxygen sensor signals before and after the catalyst.
 
 == SID $06 · MID $23
 like: SID $06 · MID $21
 name: Catalyst monitor bank 3
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: cats
 role: Bank 3 catalyst. Only on engines with more than two banks.
 
 == SID $06 · MID $24
 like: SID $06 · MID $21
 name: Catalyst monitor bank 4
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: cats
 role: Bank 4 catalyst. Only on engines with more than two banks.
 
 == SID $06 · MID $31
@@ -2386,6 +2470,9 @@ meaning: Close to or over its limit: leak in the vapour lines, canister, purge v
 == SID $06 · MID $3D
 like: SID $06 · MID $39
 name: Purge flow monitor
+note: The M52TU has a purge valve. Check BMW-specific test support before expecting a separate flow result.
+role: The purge valve (1) sits below the front of the intake manifold (2). It lets the engine draw stored fuel vapour from the charcoal canister.
+map: purge_m52
 function: Result of the purge flow test: whether vapour actually flows from the canister into the engine when the purge valve opens.
 why: A blocked purge path lets the canister saturate.
 meaning: Low flow: purge valve stuck closed or line blocked.
@@ -2395,88 +2482,118 @@ sid: $06
 kind: Function
 name: Oxygen sensor heater monitor bank 1, sensor 1
 api: LibOBD2_RequestMonitorTests()
-map: o2
+map: o2_11
 function: Results of the O2 sensor heater monitor: heater current or resistance and warm-up time, each with its limit.
 why: A sensor only works hot (about 350 °C and up); a weak heater delays closed loop after every cold start.
 role: Heater of bank 1, sensor 1.
 values: libobd2_monitor_test_t per test: test ID, component, value, minimum or maximum limit, passed. Value and limit are in the scaling of ISO 15031-5 Annex E; compare them, the unit depends on the test.
 ideal: Every test passed, value well inside its limit.
 meaning: Out of limits: heater open or weak (P0135, P0141 ...); replace the sensor.
-note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+note: The MS42 uses BMW-specific test IDs. Check the actual ECU response before using this example. A missing result alone does not indicate a fault.
 
 == SID $06 · MID $42
 like: SID $06 · MID $41
 name: Oxygen sensor heater monitor bank 1, sensor 2
+note: The MS42 uses BMW-specific test IDs. Check the actual ECU response before using this example. A missing result alone does not indicate a fault.
+map: o2_12
 role: Heater of bank 1, sensor 2.
 
 == SID $06 · MID $43
 like: SID $06 · MID $41
 name: Oxygen sensor heater monitor bank 1, sensor 3
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: o2
 role: Heater of bank 1, sensor 3.
 
 == SID $06 · MID $44
 like: SID $06 · MID $41
 name: Oxygen sensor heater monitor bank 1, sensor 4
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: o2
 role: Heater of bank 1, sensor 4.
 
 == SID $06 · MID $45
 like: SID $06 · MID $41
 name: Oxygen sensor heater monitor bank 2, sensor 1
+note: The MS42 uses BMW-specific test IDs. Check the actual ECU response before using this example. A missing result alone does not indicate a fault.
+map: o2_21
 role: Heater of bank 2, sensor 1.
 
 == SID $06 · MID $46
 like: SID $06 · MID $41
 name: Oxygen sensor heater monitor bank 2, sensor 2
+note: The MS42 uses BMW-specific test IDs. Check the actual ECU response before using this example. A missing result alone does not indicate a fault.
+map: o2_22
 role: Heater of bank 2, sensor 2.
 
 == SID $06 · MID $47
 like: SID $06 · MID $41
 name: Oxygen sensor heater monitor bank 2, sensor 3
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: o2
 role: Heater of bank 2, sensor 3.
 
 == SID $06 · MID $48
 like: SID $06 · MID $41
 name: Oxygen sensor heater monitor bank 2, sensor 4
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: o2
 role: Heater of bank 2, sensor 4.
 
 == SID $06 · MID $49
 like: SID $06 · MID $41
 name: Oxygen sensor heater monitor bank 3, sensor 1
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: o2
 role: Heater of bank 3, sensor 1. Only on engines with more than two banks.
 
 == SID $06 · MID $4A
 like: SID $06 · MID $41
 name: Oxygen sensor heater monitor bank 3, sensor 2
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: o2
 role: Heater of bank 3, sensor 2. Only on engines with more than two banks.
 
 == SID $06 · MID $4B
 like: SID $06 · MID $41
 name: Oxygen sensor heater monitor bank 3, sensor 3
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: o2
 role: Heater of bank 3, sensor 3. Only on engines with more than two banks.
 
 == SID $06 · MID $4C
 like: SID $06 · MID $41
 name: Oxygen sensor heater monitor bank 3, sensor 4
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: o2
 role: Heater of bank 3, sensor 4. Only on engines with more than two banks.
 
 == SID $06 · MID $4D
 like: SID $06 · MID $41
 name: Oxygen sensor heater monitor bank 4, sensor 1
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: o2
 role: Heater of bank 4, sensor 1. Only on engines with more than two banks.
 
 == SID $06 · MID $4E
 like: SID $06 · MID $41
 name: Oxygen sensor heater monitor bank 4, sensor 2
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: o2
 role: Heater of bank 4, sensor 2. Only on engines with more than two banks.
 
 == SID $06 · MID $4F
 like: SID $06 · MID $41
 name: Oxygen sensor heater monitor bank 4, sensor 3
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: o2
 role: Heater of bank 4, sensor 3. Only on engines with more than two banks.
 
 == SID $06 · MID $50
 like: SID $06 · MID $41
 name: Oxygen sensor heater monitor bank 4, sensor 4
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: o2
 role: Heater of bank 4, sensor 4. Only on engines with more than two banks.
 
 == SID $06 · MID $61
@@ -2542,28 +2659,34 @@ sid: $06
 kind: Function
 name: Fuel system monitor bank 1
 api: LibOBD2_RequestMonitorTests()
-map: trims
+map: fuel_bank1
 function: Results of the fuel system monitor: how far the fuel trims are from their limits.
 why: Shows a mixture problem developing before it sets P0171 / P0172.
-role: Bank 1 fuel system (cylinders 1-3 on the M54).
+role: Bank 1 covers cylinders 1–3 toward the radiator. The teal markers show the injectors for this group.
 values: libobd2_monitor_test_t per test: test ID, component, value, minimum or maximum limit, passed. Value and limit are in the scaling of ISO 15031-5 Annex E; compare them, the unit depends on the test.
 ideal: Every test passed, value well inside its limit.
 meaning: Close to the lean limit: air leak or fuel delivery. Close to the rich limit: leaking injector or high fuel pressure.
-note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+note: The MS42 uses BMW-specific test IDs. Check the actual ECU response before using this example. A missing result alone does not indicate a fault.
 
 == SID $06 · MID $82
 like: SID $06 · MID $81
 name: Fuel system monitor bank 2
-role: Bank 2 fuel system.
+note: The MS42 uses BMW-specific test IDs. Check the actual ECU response before using this example. A missing result alone does not indicate a fault.
+map: fuel_bank2
+role: Bank 2 covers cylinders 4–6 toward the windshield. The teal markers show the injectors for this group.
 
 == SID $06 · MID $83
 like: SID $06 · MID $81
 name: Fuel system monitor bank 3
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: trims
 role: Bank 3 fuel system.
 
 == SID $06 · MID $84
 like: SID $06 · MID $81
 name: Fuel system monitor bank 4
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: trims
 role: Bank 4 fuel system.
 
 == SID $06 · MID $A1
@@ -2571,60 +2694,92 @@ sid: $06
 kind: Function
 name: Misfire monitor general data
 api: LibOBD2_RequestMonitorTests()
-map: crank
+map: rpm_m52
 function: Misfire counts for the whole engine: misfires in the current and the last drive cycles.
 why: Misfires damage the catalyst and are the most common cause of a rough engine.
 role: Counted by the engine control unit from tiny speed changes of the crankshaft.
 values: libobd2_monitor_test_t per test: test ID, component, value, minimum or maximum limit, passed. Value and limit are in the scaling of ISO 15031-5 Annex E; compare them, the unit depends on the test.
 ideal: Every test passed, value well inside its limit.
 meaning: Rising count: ignition (coils, plugs), injection or compression problem. Read the per-cylinder results to find which one.
-note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+note: The MS42 uses BMW-specific test IDs. Check the actual ECU response before using this example. A missing result alone does not indicate a fault.
 
 == SID $06 · MID $A2
 like: SID $06 · MID $A1
 name: Misfire cylinder 1 data
-function: Misfire counts of cylinder 1: the current drive cycle and the average of the last ten.
-role: Cylinder 1. M52 / M54: bank 1 = cylinders 1-3, bank 2 = 4-6.
-meaning: This cylinder much higher than the others: swap its coil with a neighbour; if the misfire follows, replace the coil, else check plug, injector and compression.
+map: cyl_1
+function: Shows the misfire test results for cylinder 1. A misfire occurs when combustion produces little or no power on a firing stroke.
+why: Comparing all six cylinders helps distinguish a problem in one cylinder from a pattern across the engine.
+role: Cylinder 1 is closest to the radiator, in bank 1. The teal outline marks its ignition coil above the spark plug. The engine computer detects misfires from small changes in crankshaft speed.
+values: Compare the reported test value with its limit. P0301 is the related fault code for cylinder 1, separate from the test result.
+ideal: Look for a passing result and no recurring misfires.
+meaning: Repeated misfires here can come from the plug, coil, injector or low compression. The highlighted coil is a location reference.
+note: The covers are omitted. The early MS42 uses BMW-specific test IDs. Check support before interpreting a missing result.
 
 == SID $06 · MID $A3
 like: SID $06 · MID $A1
 name: Misfire cylinder 2 data
-function: Misfire counts of cylinder 2: the current drive cycle and the average of the last ten.
-role: Cylinder 2. M52 / M54: bank 1 = cylinders 1-3, bank 2 = 4-6.
-meaning: This cylinder much higher than the others: swap its coil with a neighbour; if the misfire follows, replace the coil, else check plug, injector and compression.
+map: cyl_2
+function: Shows the misfire test results for cylinder 2. A misfire occurs when combustion produces little or no power on a firing stroke.
+why: Comparing all six cylinders helps distinguish a problem in one cylinder from a pattern across the engine.
+role: Cylinder 2 is second from the radiator, in bank 1. The teal outline marks its ignition coil above the spark plug. The engine computer detects misfires from small changes in crankshaft speed.
+values: Compare the reported test value with its limit. P0302 is the related fault code for cylinder 2, separate from the test result.
+ideal: Look for a passing result and no recurring misfires.
+meaning: Repeated misfires here can come from the plug, coil, injector or low compression. The highlighted coil is a location reference.
+note: The covers are omitted. The early MS42 uses BMW-specific test IDs. Check support before interpreting a missing result.
 
 == SID $06 · MID $A4
 like: SID $06 · MID $A1
 name: Misfire cylinder 3 data
-function: Misfire counts of cylinder 3: the current drive cycle and the average of the last ten.
-role: Cylinder 3. M52 / M54: bank 1 = cylinders 1-3, bank 2 = 4-6.
-meaning: This cylinder much higher than the others: swap its coil with a neighbour; if the misfire follows, replace the coil, else check plug, injector and compression.
+map: cyl_3
+function: Shows the misfire test results for cylinder 3. A misfire occurs when combustion produces little or no power on a firing stroke.
+why: Comparing all six cylinders helps distinguish a problem in one cylinder from a pattern across the engine.
+role: Cylinder 3 is third from the radiator, in bank 1. The teal outline marks its ignition coil above the spark plug. The engine computer detects misfires from small changes in crankshaft speed.
+values: Compare the reported test value with its limit. P0303 is the related fault code for cylinder 3, separate from the test result.
+ideal: Look for a passing result and no recurring misfires.
+meaning: Repeated misfires here can come from the plug, coil, injector or low compression. The highlighted coil is a location reference.
+note: The covers are omitted. The early MS42 uses BMW-specific test IDs. Check support before interpreting a missing result.
 
 == SID $06 · MID $A5
 like: SID $06 · MID $A1
 name: Misfire cylinder 4 data
-function: Misfire counts of cylinder 4: the current drive cycle and the average of the last ten.
-role: Cylinder 4. M52 / M54: bank 1 = cylinders 1-3, bank 2 = 4-6.
-meaning: This cylinder much higher than the others: swap its coil with a neighbour; if the misfire follows, replace the coil, else check plug, injector and compression.
+map: cyl_4
+function: Shows the misfire test results for cylinder 4. A misfire occurs when combustion produces little or no power on a firing stroke.
+why: Comparing all six cylinders helps distinguish a problem in one cylinder from a pattern across the engine.
+role: Cylinder 4 is third from the windshield, in bank 2. The teal outline marks its ignition coil above the spark plug. The engine computer detects misfires from small changes in crankshaft speed.
+values: Compare the reported test value with its limit. P0304 is the related fault code for cylinder 4, separate from the test result.
+ideal: Look for a passing result and no recurring misfires.
+meaning: Repeated misfires here can come from the plug, coil, injector or low compression. The highlighted coil is a location reference.
+note: The covers are omitted. The early MS42 uses BMW-specific test IDs. Check support before interpreting a missing result.
 
 == SID $06 · MID $A6
 like: SID $06 · MID $A1
 name: Misfire cylinder 5 data
-function: Misfire counts of cylinder 5: the current drive cycle and the average of the last ten.
-role: Cylinder 5. M52 / M54: bank 1 = cylinders 1-3, bank 2 = 4-6.
-meaning: This cylinder much higher than the others: swap its coil with a neighbour; if the misfire follows, replace the coil, else check plug, injector and compression.
+map: cyl_5
+function: Shows the misfire test results for cylinder 5. A misfire occurs when combustion produces little or no power on a firing stroke.
+why: Comparing all six cylinders helps distinguish a problem in one cylinder from a pattern across the engine.
+role: Cylinder 5 is second from the windshield, in bank 2. The teal outline marks its ignition coil above the spark plug. The engine computer detects misfires from small changes in crankshaft speed.
+values: Compare the reported test value with its limit. P0305 is the related fault code for cylinder 5, separate from the test result.
+ideal: Look for a passing result and no recurring misfires.
+meaning: Repeated misfires here can come from the plug, coil, injector or low compression. The highlighted coil is a location reference.
+note: The covers are omitted. The early MS42 uses BMW-specific test IDs. Check support before interpreting a missing result.
 
 == SID $06 · MID $A7
 like: SID $06 · MID $A1
 name: Misfire cylinder 6 data
-function: Misfire counts of cylinder 6: the current drive cycle and the average of the last ten.
-role: Cylinder 6. M52 / M54: bank 1 = cylinders 1-3, bank 2 = 4-6.
-meaning: This cylinder much higher than the others: swap its coil with a neighbour; if the misfire follows, replace the coil, else check plug, injector and compression.
+map: cyl_6
+function: Shows the misfire test results for cylinder 6. A misfire occurs when combustion produces little or no power on a firing stroke.
+why: Comparing all six cylinders helps distinguish a problem in one cylinder from a pattern across the engine.
+role: Cylinder 6 is closest to the windshield, in bank 2. The teal outline marks its ignition coil above the spark plug. The engine computer detects misfires from small changes in crankshaft speed.
+values: Compare the reported test value with its limit. P0306 is the related fault code for cylinder 6, separate from the test result.
+ideal: Look for a passing result and no recurring misfires.
+meaning: Repeated misfires here can come from the plug, coil, injector or low compression. The highlighted coil is a location reference.
+note: The covers are omitted. The early MS42 uses BMW-specific test IDs. Check support before interpreting a missing result.
 
 == SID $06 · MID $A8
 like: SID $06 · MID $A1
 name: Misfire cylinder 7 data
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: crank
 function: Misfire counts of cylinder 7: the current drive cycle and the average of the last ten.
 role: Cylinder 7. Only on engines with more cylinders.
 meaning: This cylinder much higher than the others: swap its coil with a neighbour; if the misfire follows, replace the coil, else check plug, injector and compression.
@@ -2632,6 +2787,8 @@ meaning: This cylinder much higher than the others: swap its coil with a neighbo
 == SID $06 · MID $A9
 like: SID $06 · MID $A1
 name: Misfire cylinder 8 data
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: crank
 function: Misfire counts of cylinder 8: the current drive cycle and the average of the last ten.
 role: Cylinder 8. Only on engines with more cylinders.
 meaning: This cylinder much higher than the others: swap its coil with a neighbour; if the misfire follows, replace the coil, else check plug, injector and compression.
@@ -2639,6 +2796,8 @@ meaning: This cylinder much higher than the others: swap its coil with a neighbo
 == SID $06 · MID $AA
 like: SID $06 · MID $A1
 name: Misfire cylinder 9 data
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: crank
 function: Misfire counts of cylinder 9: the current drive cycle and the average of the last ten.
 role: Cylinder 9. Only on engines with more cylinders.
 meaning: This cylinder much higher than the others: swap its coil with a neighbour; if the misfire follows, replace the coil, else check plug, injector and compression.
@@ -2646,6 +2805,8 @@ meaning: This cylinder much higher than the others: swap its coil with a neighbo
 == SID $06 · MID $AB
 like: SID $06 · MID $A1
 name: Misfire cylinder 10 data
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: crank
 function: Misfire counts of cylinder 10: the current drive cycle and the average of the last ten.
 role: Cylinder 10. Only on engines with more cylinders.
 meaning: This cylinder much higher than the others: swap its coil with a neighbour; if the misfire follows, replace the coil, else check plug, injector and compression.
@@ -2653,6 +2814,8 @@ meaning: This cylinder much higher than the others: swap its coil with a neighbo
 == SID $06 · MID $AC
 like: SID $06 · MID $A1
 name: Misfire cylinder 11 data
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: crank
 function: Misfire counts of cylinder 11: the current drive cycle and the average of the last ten.
 role: Cylinder 11. Only on engines with more cylinders.
 meaning: This cylinder much higher than the others: swap its coil with a neighbour; if the misfire follows, replace the coil, else check plug, injector and compression.
@@ -2660,6 +2823,8 @@ meaning: This cylinder much higher than the others: swap its coil with a neighbo
 == SID $06 · MID $AD
 like: SID $06 · MID $A1
 name: Misfire cylinder 12 data
+note: Check with LibOBD2_RequestSupportedTids(). The MS42 (non-CAN) uses manufacturer-defined test IDs.
+map: crank
 function: Misfire counts of cylinder 12: the current drive cycle and the average of the last ten.
 role: Cylinder 12. Only on engines with more cylinders.
 meaning: This cylinder much higher than the others: swap its coil with a neighbour; if the misfire follows, replace the coil, else check plug, injector and compression.
