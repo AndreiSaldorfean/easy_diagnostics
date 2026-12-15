@@ -1,0 +1,2 @@
+name = "Siemens MS42"
+provider = "obd2"

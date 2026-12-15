@@ -2,6 +2,8 @@
 //! `diag_core::Session`, so this file never knows which port is in use.
 
 mod bus;
+mod catalog;
+mod dashboard;
 mod guide;
 mod history;
 mod notify;
@@ -103,6 +105,7 @@ enum ConsoleReq {
 }
 
 struct Controller {
+    dashboard: dashboard::Dashboard,
     ui: slint::Weak<AppWindow>,
     settings: Settings,
     session: Option<Session>,
@@ -181,6 +184,7 @@ impl Controller {
         drop(s);
 
         let mut c = Controller {
+            dashboard: dashboard::Dashboard::new(),
             ui: ui.as_weak(),
             settings,
             session: None,
@@ -216,6 +220,8 @@ impl Controller {
             graph: None,
             graph_hist: history::History::new(120.0),
         };
+        c.show_garage();
+        c.render_dashboard();
         c.settings_to_ui();
         c.set_dtc_state();
         c.build_modes();
@@ -553,8 +559,8 @@ impl Controller {
             }
         }
         self.apply_sim();
-        self.car_support = None;
-        self.build_guide();
+        self.reset_car();
+        self.with_state(|s| s.set_state("connecting".into()));
         self.info(format!("Connecting with {protocol} via {}", cfg.label()));
         if let Some(s) = &self.session {
             s.send(Command::Connect(protocol));
@@ -584,10 +590,10 @@ impl Controller {
         self.apply_polling();
     }
 
-    /// Tells the session what to poll: the Live page's coolant and the graphed guide entry.
+    /// Merge the visible readings into a single session poll list.
     fn apply_polling(&mut self) {
-        let mut services: Vec<Service> = Vec::new();
-        if self.live_page {
+        let mut services = self.dashboard_services();
+        if self.live_page && !services.contains(&Service::CoolantTemp) {
             services.push(Service::CoolantTemp);
         }
         if let Some(s) = self.graph.and_then(|i| guide::entries()[i].service()) {
@@ -684,6 +690,7 @@ impl Controller {
             })
             .collect();
         self.dtcs.set_vec(rows);
+        self.render_dashboard();
         self.with_state(|s| {
             s.set_dtc_reading(false);
             s.set_dtc_last_check(now.clone().into());
@@ -859,7 +866,7 @@ impl Controller {
         let e = &guide::entries()[i];
         let rt = &self.guide_rt[i];
         let st = self.guide_status(i);
-        let map = &self.guide_maps[i];
+        let map = self.guide_maps[i].as_ref().filter(|_| self.dashboard.bmw());
         let (value, failed) = match &rt.failed {
             Some(why) => (why.clone(), true),
             None => (rt.value.clone(), false),
@@ -874,11 +881,11 @@ impl Controller {
             function: e.function.as_str().into(),
             why: e.why.as_str().into(),
             role: e.role.as_str().into(),
-            values: e.values.as_str().into(),
-            ideal: e.ideal.as_str().into(),
-            meaning: e.meaning.as_str().into(),
-            note: e.note.as_str().into(),
-            map: map.clone().unwrap_or_default(),
+            values: if self.dashboard.bmw() { e.values.as_str().into() } else { Default::default() },
+            ideal: if self.dashboard.bmw() { e.ideal.as_str().into() } else { Default::default() },
+            meaning: if self.dashboard.bmw() { e.meaning.as_str().into() } else { Default::default() },
+            note: if self.dashboard.bmw() { e.note.as_str().into() } else { Default::default() },
+            map: map.cloned().unwrap_or_default(),
             has_map: map.is_some(),
             supported: st.supported,
             lib: st.lib,
@@ -1039,6 +1046,9 @@ impl Controller {
                 continue;
             }
             let rt = &mut self.guide_rt[i];
+            if let Value::Number { value: v, .. } = value {
+                self.dashboard.sample(i, at.as_secs_f64(), *v);
+            }
             rt.value = value.to_string();
             rt.value_at = clock();
             rt.failed = None;
@@ -1100,8 +1110,9 @@ impl Controller {
                 (None, guide::Read::Dtcs(_)) => true,
                 _ => false,
             };
+            let dashboard = matches && self.dashboard.active.is_some_and(|v| self.dashboard.indices(v).any(|j| i == j));
             let rt = &mut self.guide_rt[i];
-            if !matches || (!rt.pending && self.graph != Some(i)) {
+            if !matches || (!dashboard && !rt.pending && self.graph != Some(i)) {
                 continue;
             }
             rt.pending = false;
@@ -1122,7 +1133,9 @@ impl Controller {
     /// The connection went away: the worker keeps its poll list, so clear it
     /// or polling would resume by itself on the next connect.
     fn stop_polling_on_drop(&mut self) {
-        let was = self.live_page || self.graph.is_some();
+        let was = self.live_page || self.graph.is_some() || self.dashboard.active.is_some();
+        self.dashboard.active = None;
+        self.render_dashboard();
         self.polling_stopped();
         if was {
             if let Some(s) = &self.session {
@@ -1209,6 +1222,7 @@ impl Controller {
     // ---- session events ------------------------------------------------------------------
 
     fn tick(&mut self) {
+        self.sync_dashboard();
         if self.last_port_scan.elapsed() >= PORT_SCAN_EVERY {
             let rescan = self.ui.upgrade().is_some_and(|ui| {
                 let s = ui.global::<AppState>();
@@ -1262,7 +1276,7 @@ impl Controller {
                 }
             }
             Event::Live(on) => {
-                if !on {
+                if !on && !self.live_page && self.graph.is_none() {
                     self.polling_stopped();
                 }
                 self.live_arrivals.clear();
@@ -1283,6 +1297,10 @@ impl Controller {
                     self.info(format!("The car lists {n} current-data PIDs"));
                 }
                 self.car_support = cs;
+                self.render_dashboard();
+                if self.dashboard.active.is_some() {
+                    self.apply_polling();
+                }
                 self.build_guide();
             }
             Event::DtcsUnavailable(why) => {
@@ -1305,7 +1323,12 @@ impl Controller {
             .find(|s| s.label() == context)
             .or_else(|| diag_core::obd::by_name(&context).map(|i| Service::Sid(i.sid)));
         if let Some(svc) = any_service {
+            let before = self.dashboard_services();
             self.guide_error(Some(svc), &error);
+            if before != self.dashboard_services() {
+                self.apply_polling();
+            }
+            self.render_dashboard();
         }
         if any_service.is_some_and(|s| matches!(s, Service::Sid(_))) {
             // Shown on its card; the log would fill up while a graph polls.
@@ -1366,6 +1389,9 @@ impl Controller {
                 self.good(format!("Connected · {} · {}", info.protocol, info.detail));
                 self.with_state(|s| {
                     s.set_state("connected".into());
+                    if s.get_workspace() == Workspace::Normal && info.protocol == Protocol::Iso9141 {
+                        s.set_page(11);
+                    }
                     s.set_state_detail(format!("{} · {}", info.protocol, info.detail).into());
                     s.set_dtc_last_check("".into());
                     s.set_dtc_reading(self.settings.dtc_watch);
@@ -1420,6 +1446,9 @@ impl Controller {
     fn on_value(&mut self, service: Service, value: Value, at: Duration) {
         self.console_answer(ConsoleReq::Service(service), true, value.to_string());
         self.guide_value(service, &value, at);
+        if self.dashboard.active.is_some() {
+            self.render_dashboard();
+        }
         match (service, &value) {
             (Service::Vin, Value::Text(t)) => {
                 self.info_done();
@@ -1520,6 +1549,7 @@ fn main() -> Result<(), slint::PlatformError> {
             s.$setter(move |a| ctl.borrow_mut().$method(a));
         }};
     }
+    on!(on_edit_garage, edit_garage, arg);
     on!(on_connect, connect);
     on!(on_disconnect, disconnect);
     on!(on_refresh_ports, refresh_ports);

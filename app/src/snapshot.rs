@@ -3,7 +3,7 @@
 //! stores a fault code in the simulator, writes `<dir>/<n>-<page>.ppm`.
 
 use crate::{AppState, AppWindow, Workspace};
-use slint::{ComponentHandle, Timer, TimerMode};
+use slint::{ComponentHandle, Model, Timer, TimerMode};
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -24,9 +24,20 @@ pub fn start_tour(ui: &AppWindow, dir: PathBuf) -> Timer {
             s.invoke_settings_changed();
         })),
         (0.5, Step::Shot("normal-connection-idle")),
-        (0.6, Step::Ui(|s| s.invoke_connect())),
+        (0.55, Step::Ui(|s| {
+            s.set_page(12);
+            s.set_profile_index(s.get_profiles().iter().position(|name|name.contains("E46 320Ci")).unwrap() as i32);
+            s.set_car_name("My 320Ci".into());
+            s.invoke_edit_garage(-1);
+        })),
+        (0.75, Step::Shot("garage")),
+        (0.8, Step::Ui(|s| {
+            s.set_page(0);
+            s.invoke_connect();
+        })),
         (1.2, Step::Shot("normal-connecting")),
-        (4.5, Step::Ui(|s| s.invoke_select_workspace(Workspace::Gauges))),
+        (7.5, Step::Shot("engine-overview")),
+        (7.7, Step::Ui(|s| s.invoke_select_workspace(Workspace::Gauges))),
         (11.0, Step::Shot("gauges")),
         (11.1, Step::Ui(|s| s.invoke_sim_add_dtc("P0420".into()))),
         (17.5, Step::Shot("gauges-new-fault-code")),
@@ -81,7 +92,23 @@ pub fn start_tour(ui: &AppWindow, dir: PathBuf) -> Timer {
             s.invoke_guide_collapse_all(true);
         })),
         (30.0, Step::Shot("guide-not-supported")),
-        (30.2, Step::Quit),
+        (30.2, Step::Ui(|s| {
+            s.invoke_guide_graph(7);
+            s.invoke_select_workspace(Workspace::Normal);
+            s.set_page(11);
+            s.set_view_index(11);
+        })),
+        (34.5, Step::Shot("symptom")),
+        (34.6, Step::Ui(|s| s.set_view_index(2))),
+        (39.0, Step::Shot("fuel-mixture")),
+        (39.2, Step::Ui(|s| s.invoke_disconnect())),
+        (40.5, Step::Ui(|s| {
+            s.set_page(12);
+            s.invoke_edit_garage(0);
+            assert!(s.get_vin().is_empty() && s.get_dtcs().row_count() == 0);
+            assert!(s.get_measurements().row_count() == 0 && !s.get_coolant_valid());
+        })),
+        (40.8, Step::Quit),
     ];
     let weak = ui.as_weak();
     let start = std::time::Instant::now();

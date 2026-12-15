@@ -1,3 +1,4 @@
+import { EnginePage, GaragePage } from "engine.slint";
 // easy diagnostics: main window. No system frame: one top bar holds the menus,
 // workspace switch and window buttons. Sidebar (normal and advanced), pages,
 // notifications, keyboard shortcuts and resize edges.
@@ -46,6 +47,8 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     VerticalLayout {
                         padding: AppState.workspace == Workspace.gauges ? 20px : 26px;
+                        if AppState.page == 11: EnginePage {}
+                        if AppState.page == 12: GaragePage {}
                         if AppState.page == 0: ConnectionPage { }
                         if AppState.page == 1: VehiclePage { }
                         if AppState.page == 2: LivePage { }

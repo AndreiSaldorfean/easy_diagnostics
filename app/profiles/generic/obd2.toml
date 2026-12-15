@@ -1,0 +1,11 @@
+[vehicles.generic]
+name = "Generic OBD2"
+engine = "generic"
+
+[engines.generic]
+name = "Engine"
+ecu = "generic"
+
+[ecus.generic]
+name = "OBD2"
+provider = "obd2"

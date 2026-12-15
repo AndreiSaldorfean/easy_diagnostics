@@ -1068,8 +1068,10 @@ dependencies = [
  "diag-core",
  "image",
  "libc",
+ "serde",
  "slint",
  "slint-build",
+ "toml",
 ]
 
 [[package]]

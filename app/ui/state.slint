@@ -93,7 +93,28 @@ export enum Workspace { gauges, normal, advanced }
 //  0 connection   1 vehicle   2 live   3 bus monitor   4 ECU simulator   5 about
 //  6 dashboard    7 fault codes        8 modes & console                 9 settings
 // 10 services guide
+export struct MeasurementRow {
+    title: string, value: string, help: string, line: string, area: string,
+    reference: string, map: image, has-map: bool,
+}
 export global AppState {
+    // 11 Engine overview and guided views, 12 Garage
+    in property <[string]> cars;
+    in property <int> car-index;
+    in property <string> car-detail;
+    in property <[string]> profiles;
+    in-out property <int> profile-index;
+    in-out property <string> car-name;
+    callback edit-garage(int);
+    in property <[string]> view-titles;
+    in property <[string]> view-counts;
+    in property <int> system-count;
+    in-out property <int> view-index: -1;
+    in-out property <int> location: -1;
+    in property <string> view-hint;
+    in property <string> related;
+    in property <[MeasurementRow]> measurements;
+
     // ---- Workspace & navigation ----------------------------------------
     in-out property <Workspace> workspace: Workspace.normal;
     in-out property <int> page: 0;
@@ -101,7 +122,7 @@ export global AppState {
 
     // Pages that only exist in the advanced workspace.
     public pure function advanced-only(p: int) -> bool {
-        return p == 3 || p == 4 || p == 8;
+        return p == 3 || p == 4 || p == 8 || p == 10;
     }
 
     public function select-workspace(w: Workspace) {
@@ -117,6 +138,7 @@ export global AppState {
         } else if (w == Workspace.normal && self.advanced-only(self.page)) {
             self.page = 0;
         }
+        if (w == Workspace.advanced && (self.page == 11 || self.page == 12)) { self.page = 0; }
         self.workspace = w;
         self.notices-open = false;
         self.workspace-changed();

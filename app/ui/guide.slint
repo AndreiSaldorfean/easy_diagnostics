@@ -261,7 +261,7 @@ component EntryCard inherits Rectangle {
                     border-color: Theme.border;
                     background: Theme.surface-2;
                     Text {
-                        text: "Image coming later";
+                        text: "No diagram for this profile";
                         color: Theme.faint;
                         font-size: 12px;
                     }
@@ -274,8 +274,8 @@ component EntryCard inherits Rectangle {
                 Field { label: "FUNCTION"; text: root.entry.function; }
                 Field { label: "WHY WE NEED IT"; text: root.entry.why; }
                 Field { label: "ROLE IN THE CAR"; text: root.entry.role; }
-                Field { label: "VALUES"; text: root.entry.values; }
-                Field { label: "IDEAL RANGE"; text: root.entry.ideal; }
+                if root.entry.values != "": Field { label: "VALUES"; text: root.entry.values; }
+                if root.entry.ideal != "": Field { label: "IDEAL RANGE"; text: root.entry.ideal; }
                 if root.entry.meaning != "": Field { label: "MEANING OF THE VALUES"; text: root.entry.meaning; }
                 if root.entry.note != "": Field { label: "ON YOUR M52TU"; text: root.entry.note; }
             }

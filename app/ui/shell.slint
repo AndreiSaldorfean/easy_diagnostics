@@ -536,6 +536,18 @@ export component Sidebar inherits Rectangle {
             active: AppState.page == 0;
             clicked => { AppState.page = 0; }
         }
+        if !root.advanced: NavItem {
+            glyph: "⌂";
+            text: "My garage";
+            active: AppState.page == 12;
+            clicked => { AppState.page = 12; }
+        }
+        if !root.advanced: NavItem {
+            glyph: "◉";
+            text: "Engine";
+            active: AppState.page == 11;
+            clicked => { AppState.view-index = -1; AppState.page = 11; }
+        }
         NavItem {
             glyph: "🚗";
             text: "Vehicle info";
@@ -555,7 +567,7 @@ export component Sidebar inherits Rectangle {
             badge: AppState.dtcs.length;
             clicked => { AppState.page = 7; }
         }
-        NavItem {
+        if root.advanced: NavItem {
             glyph: "▤";
             text: "Services guide";
             active: AppState.page == 10;
